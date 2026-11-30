@@ -114,6 +114,7 @@ async function postEncryptedScenario(order, options = {}) {
       const error = new Error(`Scenario request failed: ${failureType} at ${failureStage} (${failureCode}).`);
       error.failureType = failureType;
       error.failureStage = failureStage;
+      error.portalMessages = resultBody?.portalMessages || [];
       error.failureCode = failureCode;
       error.runId = resultBody?.runId || null;
       throw error;
@@ -221,6 +222,7 @@ async function main() {
     const failureStage = error.failureStage || (failureType === 'input_validation' ? 'sensitive_input' : null);
     const failureCode = error.failureCode || (/^[A-Z0-9_]{3,64}$/.test(String(error.code || '')) ? error.code : null);
     console.error('\nScenario failed:', failureType);
+    for (const message of error.portalMessages || []) console.error('[PORTAL ERROR]', message);
     if (failureStage) console.error('Failure stage:', failureStage);
     if (failureCode) console.error('Failure code:', failureCode);
     if (error.runId) console.error('Run ID:', error.runId);

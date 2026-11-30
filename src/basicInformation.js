@@ -1,7 +1,7 @@
 
 const { captureRedactedScreenshot } = require('./diagnostics');
 
-const FIELD_DELAY_MS = 2000;
+const FIELD_DELAY_MS = process.env.CONCERT_MATRIX_RUN === 'true' ? 0 : 2000;
 
 function createFieldError(field, reason, cause) {
   const error = new Error(reason);

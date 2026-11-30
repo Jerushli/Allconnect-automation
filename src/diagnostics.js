@@ -28,6 +28,24 @@ function redactDiagnosticText(value) {
     .replace(/\b(password|token|secret|authorization)\s*[:=]\s*\S+/gi, '$1=[REDACTED]');
 }
 
+function sanitizePortalMessages(messages, sensitiveValues = []) {
+  const values = [...new Set(sensitiveValues
+    .filter(value => typeof value === 'string' && value.trim().length >= 2)
+    .map(value => value.trim()))]
+    .sort((left, right) => right.length - left.length);
+
+  return [...new Set(messages
+    .map(message => {
+      let safe = String(message || '').replace(/\s+/g, ' ').trim();
+      for (const value of values) {
+        safe = safe.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[REDACTED]');
+      }
+      return redactDiagnosticText(safe).slice(0, 500);
+    })
+    .filter(message => message.length > 0))]
+    .slice(0, 8);
+}
+
 function safeDiagnosticLabel(value) {
   const label = String(value || '').trim();
   const allowed = new Set([
@@ -49,6 +67,7 @@ async function captureRedactedScreenshot() {
 module.exports = {
   sanitizeDiagnosticUrl,
   redactDiagnosticText,
+  sanitizePortalMessages,
   safeDiagnosticLabel,
   captureRedactedScreenshot
 };

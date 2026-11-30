@@ -1,6 +1,12 @@
 node_modules/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.zip
 playwright-report/
+screenshots/
 test-results/
 reports/*
 !reports/.gitkeep

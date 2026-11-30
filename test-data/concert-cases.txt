@@ -1,0 +1,80 @@
+Concert simulator: test values
+Type one of these values into an order to switch on a problem case. Any other value works normally. Values are not case sensitive, and they can be combined (for example a test zip code with a test SSN).
+
+Required on every order
+Call ID	10 digits, required on Basic Information
+Address and availability
+ID	Field	Value	Case	Where
+A1	Service zip code	99901	Address not found, with suggestions	Valid Address
+A2	Service zip code	99902	Apartment building, unit number missing	Basic Information, Forward
+A3	Service zip code	99903	ProviderXX does not serve the address (ProviderVZ only)	Recommendations, Internet products
+A4	Service zip code	99904	Only 300 Mbps and 500 Mbps available	Internet products
+A5	Service zip code	99905	P O Box address not allowed (type an address starting "PO Box")	Basic Information
+Price and product
+ID	Field	Value	Case	Where
+P1	Service zip code	99910	Price $5.00 higher in checkout than on the plan list	Checkout review, cart, summary
+P2	Service zip code	99911	Promotion ended: no 1-YEAR PRICING plans	Internet products
+P3	Service zip code	99912	Phone not available	Checkout review
+P4	Service zip code	99913	TV not available	Checkout review
+P5	Service zip code	99914	Leased gateway out of stock	Product Customization
+P6	Service zip code	99915	Price $5.00 lower in checkout	Checkout review, cart, summary
+P7	Service zip code	99916	Plan disappears after adding it	Checkout review
+P8	Service zip code	99917	Next speed down preselected in checkout	Checkout review
+P9	Service zip code	99918	Surprise "Broadband Service Fee" $10.00/mo	Checkout review, cart, summary
+P10	Service zip code	99919	Professional install fee $150.00 instead of $100.00	Installation & Payment
+P11	Service zip code	99930	"1 Gig (1-YEAR PRICING)" listed twice ($60.00 and $65.00)	Internet products
+P12	Service zip code	99931	Price depends on autopay ($X.99* with autopay, $5.00 more without)	Internet products, checkout
+P13	Service zip code	99932	"1 Gig" plans renamed "Gigabit Connection"	Internet products
+P14	Service zip code	99933	ProviderXX rows show "Call for pricing"	Internet products
+P15	Service zip code	99934	Monthly Total $5.00 more than the line items	Cart, checkout
+Installation
+ID	Field	Value	Case	Where
+I1	Service zip code	99920	Professional install required (no self-install)	Installation & Payment
+I2	Service zip code	99921	First install date 21 days away	Installation & Payment
+I3	Service zip code	99922	Self-install only (no professional install)	Installation & Payment
+Customer and account
+ID	Field	Value	Case	Where
+C1	Last name	Existing	Already a ProviderXX customer at this address	Account Holder Qualification
+C2	Last name	Pastdue	Past-due balance of $245.67	Account Holder Qualification
+C3	Last name	Mover	Has ProviderXX service at another address	Qualification (New, Forward)
+C4	Last name	Mismatch	Name does not match the account	Account Holder Qualification
+C5	Last name	Holder	Caller is not the account holder	Account Holder Qualification
+Credit check and payment
+ID	Field	Value	Case	Where
+K1	SSN (credit check, EZ-Enroll = No)	000-12-3456	Approved (any other SSN is approved too)	Credit check
+K2	SSN (credit check, EZ-Enroll = No)	000-00-0001	Declined	Credit check
+K3	SSN (credit check, EZ-Enroll = No)	000-00-0002	Approved with $100.00 deposit	Credit check
+K4	SSN (credit check, EZ-Enroll = No)	000-00-0003	Identity cannot be verified	Credit check
+K5	SSN (credit check, EZ-Enroll = No)	000-00-0004	Credit check service down on the first try	Credit check
+K6	Date of birth (credit check)	01/01/2015	Customer under 18 (any date of birth under 18)	Credit check
+K7	Card (EZ-Enroll = Yes)	4111 1111 1111 1111	Card accepted	Installation & Payment
+K8	Card (EZ-Enroll = Yes)	4000 0000 0000 0002	Card declined	Installation & Payment
+K9	Card (EZ-Enroll = Yes)	4000 0000 0000 0069	Card expired	Installation & Payment
+K10	Card (EZ-Enroll = Yes)	4242 4242 4242 4241	Card number mistyped (fails the number check)	Installation & Payment
+K11	Card (EZ-Enroll = Yes)	4000 0000 0000 0127	Wrong security code (3 times in a row: K17, card locked)	Installation & Payment
+K12	Card (EZ-Enroll = Yes)	expiry in the past	Expiration date wrong (any card)	Installation & Payment
+K13	Card (EZ-Enroll = Yes)	4000 0000 0000 0036	Billing zip does not match the card	Installation & Payment
+K14	Card (EZ-Enroll = Yes)	4000 0000 0000 0028	Billing street does not match the card	Installation & Payment
+K15	Card (EZ-Enroll = Yes)	3782 822463 10005	American Express not accepted (any Amex number or card type)	Installation & Payment
+K16	Card (EZ-Enroll = Yes)	name on card empty	Required field missing	Installation & Payment
+K17	Card (EZ-Enroll = Yes)	3 failed tries	Too many failed tries: card payment locked	Installation & Payment
+K18	Card (EZ-Enroll = Yes)	4000 0000 0000 0119	Payment service error on the first try	Installation & Payment
+K19	Card (EZ-Enroll = Yes)	4000 0000 0000 0101	Payment service down on every try	Installation & Payment
+K20	Card (EZ-Enroll = Yes)	4000 0000 0000 0341	Payment hangs 60 seconds, then succeeds	Installation & Payment
+K21	Card (EZ-Enroll = Yes)	4000 0000 0000 9995	Insufficient funds for the initial payment	Installation & Payment
+Portal and technical problems
+ID	Field	Value	Case	Where
+T1	First name	Slowframe	Checkout frame loads after 25 seconds	Checkout
+T2	First name	Frameerror	Checkout frame fails on the first load (Retry works)	Checkout
+T3	First name	Expired	Session expires once; OK reloads the page and the order resumes	Qualification, Forward
+T4	First name	Popup	Unexpected promotion pop-up	Recommendations
+T5	First name	Layoutb	Page changed: different field ids and labels, "Continue >"	Checkout (all steps; ids/labels on Account Holder Qualification)
+T6	First name	Script	Extra MANDATORY statement with its own Read box	Product Customization
+T7	First name	Maintenance	Portal under maintenance; the order cannot continue	Basic Information, Forward
+After Submit Order
+ID	Field	Value	Case	Where
+S1	First name	Placefail	Place Order fails	Order Summary, Place Order
+S2	First name	Noconfirm	Provider order ID missing on Close Call	Close Call
+S3	First name	Slowsubmit	Submit Order hangs 90 seconds, then completes	Authorization
+S4	First name	Doubleclick	Second Submit Order within 10 seconds is reported	Authorization
+S5	First name	Different	Close Call names the next speed down	Close Call

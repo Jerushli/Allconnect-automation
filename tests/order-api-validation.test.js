@@ -19,6 +19,26 @@ test('valid demo order passes mapping and validation', () => {
   expect(() => validateInput(input)).not.toThrow();
 });
 
+test('requires a 10-digit Call ID', () => {
+  const missing = mapOrderToAutomationInput(createOrder());
+  missing.customer.callId = '';
+  expect(() => validateInput(missing)).toThrow(
+    'Missing required customer field: callId'
+  );
+
+  for (const invalidCallId of ['123456789', '12345678901', '12345abc90']) {
+    const input = mapOrderToAutomationInput(createOrder());
+    input.customer.callId = invalidCallId;
+    expect(() => validateInput(input)).toThrow(
+      'customer.callId must contain exactly 10 digits.'
+    );
+  }
+
+  const valid = mapOrderToAutomationInput(createOrder());
+  valid.customer.callId = '1234567890';
+  expect(() => validateInput(valid)).not.toThrow();
+});
+
 test('rejects orders missing customer details', () => {
   const order = createOrder();
   delete order.customer.firstName;

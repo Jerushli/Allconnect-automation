@@ -106,6 +106,17 @@ test('failure classifier distinguishes validation, locator, auth, and browser fa
   ).toBe('input_validation');
 });
 
+test('network navigation failures are not misclassified as API errors', () => {
+  expect(classifyError(new Error(
+    'page.goto: net::ERR_CONNECTION_RESET at https://private.example.test/login'
+  )).type).toBe('navigation_or_load');
+
+  expect(classifyError(new Error('API returned HTTP 503')).type).toBe('api');
+  expect(classifyError(new Error(
+    'locator.waitFor: Timeout 15000ms exceeded while waiting for locator("#addressFoundForward")'
+  )).type).toBe('element_not_found');
+});
+
 
 test('failure classification preserves only allowlisted workflow and credit-check stages', () => {
   const rawSentinel = 'PRIVATE_FAILURE_SENTINEL';
@@ -306,6 +317,61 @@ test('browser inspection reports page state without reading form values', async 
   expect(JSON.stringify(state)).not.toContain('do-not-read');
 });
 
+test('failure diagnostics capture visible portal errors and redact customer input', async ({ page }) => {
+  const privateName = 'ConcertDemo';
+  const displayedMessage = `Address not found for ${privateName}. Choose a suggestion.`;
+  await page.setContent(`<div role="alert">${displayedMessage}</div>`);
+
+  const diagnostics = await captureFailureDiagnostics(page, new Error('Expected control was not found.'), {
+    step: 'Address Validation',
+    sensitiveValues: [privateName]
+  });
+
+  expect(diagnostics.portalMessages).toEqual([
+    'Address not found for [REDACTED]. Choose a suggestion.'
+  ]);
+  expect(JSON.stringify(diagnostics)).not.toContain(privateName);
+});
+
+test('failure diagnostics expose the actionable error text without sensitive input', async ({ page }) => {
+  await page.setContent('<main><p>No matching plan was available.</p></main>');
+  const diagnostics = await captureFailureDiagnostics(
+    page,
+    new Error('No matching plan for ConcertDemo.'),
+    { step: 'Plan Selection', sensitiveValues: ['ConcertDemo'] }
+  );
+
+  expect(diagnostics.failureMessage).toBe('No matching plan for [REDACTED].');
+  expect(JSON.stringify(diagnostics)).not.toContain('ConcertDemo');
+});
+
+test('failure diagnostics find inline simulator errors without an alert role', async ({ page }) => {
+  const privateZip = '99901';
+  await page.setContent(`<main><h1>Address</h1><p>Address not found for ZIP ${privateZip}. Choose a suggestion.</p></main>`);
+
+  const diagnostics = await captureFailureDiagnostics(page, new Error('Expected control was not found.'), {
+    step: 'Address Validation',
+    sensitiveValues: [privateZip]
+  });
+
+  expect(diagnostics.portalMessages).toEqual([
+    'Address not found for ZIP [REDACTED]. Choose a suggestion.'
+  ]);
+  expect(JSON.stringify(diagnostics)).not.toContain(privateZip);
+});
+
+test('failure diagnostics display a safe network error without retaining the portal URL', async ({ page }) => {
+  await page.setContent('<h1>Unavailable</h1>');
+  const diagnostics = await captureFailureDiagnostics(
+    page,
+    new Error('page.goto: net::ERR_CONNECTION_RESET at https://private.example.test/login?token=secret')
+  );
+
+  expect(diagnostics.failureMessage).toBe('Portal navigation failed (ERR_CONNECTION_RESET).');
+  expect(JSON.stringify(diagnostics)).not.toContain('private.example.test');
+  expect(JSON.stringify(diagnostics)).not.toContain('secret');
+});
+
 
 test('navigation recovery verifies the destination and does not reload an already reached page', async ({ page }) => {
   let requests = 0;
@@ -335,6 +401,30 @@ test('navigation recovery verifies the destination and does not reload an alread
   expect(first.url).toBe('http://recovery.test/[redacted-path]');
   expect(second.alreadyReached).toBe(true);
   expect(requests).toBe(1);
+});
+
+test('navigation recovery retries one transient network failure and verifies the next load', async ({ page }) => {
+  let requests = 0;
+  await page.route('http://retry.test/portal', async route => {
+    requests += 1;
+    if (requests === 1) return route.abort('connectionreset');
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<h1>Portal</h1>'
+    });
+  });
+
+  const result = await navigateWithRecovery(page, 'http://retry.test/portal', {
+    timeout: 1000,
+    attempts: 2,
+    initialDelayMs: 1,
+    maxDelayMs: 1
+  });
+
+  expect(requests).toBe(2);
+  expect(result.alreadyReached).toBe(false);
+  await expect(page.locator('h1')).toHaveText('Portal');
 });
 
 

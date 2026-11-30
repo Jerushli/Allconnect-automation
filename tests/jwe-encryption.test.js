@@ -46,6 +46,18 @@ test('sensitive JWE payload is valid for exactly seven minutes', () => {
   expect(() => validateSensitivePayload(payload, order, now + SENSITIVE_TTL_MS)).toThrow(/expired/i);
 });
 
+test('synthetic simulator SSN trigger keeps its supplied hyphen format', () => {
+  const now = Date.now();
+  const payload = {
+    version: 1,
+    issuedAt: now,
+    expiresAt: now + SENSITIVE_TTL_MS,
+    scenario: 'credit-check-identity',
+    identity: { ssn: '000-00-0001', dob: '01/02/1990' }
+  };
+  expect(validateSensitivePayload(payload, { accountHolder: { ezEnroll: false } }, now)).toBe(true);
+});
+
 
 test('EZ-Enroll payment payload accepts only supported synthetic test-card values', () => {
   const now = Date.now();
@@ -67,4 +79,36 @@ test('EZ-Enroll payment payload accepts only supported synthetic test-card value
   expect(validateSensitivePayload(payload, order, now)).toBe(true);
   payload.payment.cardNumber = '4111111111111112';
   expect(() => validateSensitivePayload(payload, order, now)).toThrow(/synthetic test-card/i);
+});
+
+test('simulator negative-card cases allow only their explicit synthetic inputs', () => {
+  const now = Date.now();
+  const order = { accountHolder: { ezEnroll: true } };
+  const makePayload = (testCaseId, overrides = {}) => ({
+    version: 1,
+    issuedAt: now,
+    expiresAt: now + SENSITIVE_TTL_MS,
+    scenario: 'ez-enroll-card',
+    testCaseId,
+    payment: {
+      cardType: 'Visa',
+      cardHolderName: 'Demo Test',
+      cardNumber: '4242424242424241',
+      expirationMonth: '12',
+      expirationYear: String(new Date(now).getFullYear() + 2),
+      cvv: '123',
+      ...overrides
+    }
+  });
+
+  expect(validateSensitivePayload(makePayload('K10'), order, now)).toBe(true);
+  expect(validateSensitivePayload(makePayload('K12', {
+    cardNumber: '4111111111111111', expirationMonth: '01', expirationYear: '2020'
+  }), order, now)).toBe(true);
+  expect(validateSensitivePayload(makePayload('K16', {
+    cardNumber: '4111111111111111', cardHolderName: ''
+  }), order, now)).toBe(true);
+  expect(() => validateSensitivePayload(makePayload('K10', {
+    cardNumber: '4111111111111111'
+  }), order, now)).toThrow(/synthetic test-card/i);
 });

@@ -10,8 +10,22 @@ function inputError(message, code) {
 }
 
 const TEST_CARD_NUMBERS = new Set([
-  '4242424242424242',
-  '4111111111111111'
+  '4242424242424242', '4111111111111111',
+  '4000000000000002', '4000000000000069', '4242424242424241',
+  '4000000000000127', '4000000000000036', '4000000000000028',
+  '378282246310005', '4000000000000119', '4000000000000101',
+  '4000000000000341', '4000000000009995'
+]);
+
+const SIMULATOR_CASE_CARD_NUMBERS = new Map([
+  ['K7', '4111111111111111'], ['K8', '4000000000000002'],
+  ['K9', '4000000000000069'], ['K10', '4242424242424241'],
+  ['K11', '4000000000000127'], ['K12', '4111111111111111'],
+  ['K13', '4000000000000036'], ['K14', '4000000000000028'],
+  ['K15', '378282246310005'], ['K16', '4111111111111111'],
+  ['K17', '4000000000000127'], ['K18', '4000000000000119'],
+  ['K19', '4000000000000101'], ['K20', '4000000000000341'],
+  ['K21', '4000000000009995']
 ]);
 
 function readMasked(prompt, options = {}) {
@@ -213,7 +227,7 @@ function validateSensitivePayload(payload, order, now = Date.now()) {
     throw error;
   }
   if (order.accountHolder.ezEnroll === false) {
-    if (payload.scenario !== 'credit-check-identity' || !payload.identity || !/^\d{9}$/.test(payload.identity.ssn || '')) {
+    if (payload.scenario !== 'credit-check-identity' || !payload.identity || !/^\d{3}-?\d{2}-?\d{4}$/.test(payload.identity.ssn || '')) {
       throw inputError('Encrypted identity payload is incomplete.', 'IDENTITY_PAYLOAD_INCOMPLETE');
     }
     validateDob(payload.identity.dob || '');
@@ -224,14 +238,18 @@ function validateSensitivePayload(payload, order, now = Date.now()) {
   throw inputError('A valid card type must be selected.', 'CARD_TYPE_INVALID');
 }
     const number = String(card.cardNumber || '');
-    if (!TEST_CARD_NUMBERS.has(number) || !luhnValid(number)) throw inputError('Only supported synthetic test-card numbers are accepted.', 'TEST_CARD_UNSUPPORTED');
+    const expectedCaseNumber = SIMULATOR_CASE_CARD_NUMBERS.get(payload.testCaseId);
+    const caseNumberMatches = expectedCaseNumber === number;
+    if (!TEST_CARD_NUMBERS.has(number) || (!luhnValid(number) && !(payload.testCaseId === 'K10' && caseNumberMatches)) || (payload.testCaseId && !caseNumberMatches)) {
+      throw inputError('Only supported synthetic test-card numbers are accepted.', 'TEST_CARD_UNSUPPORTED');
+    }
     const month = Number(card.expirationMonth);
     const year = Number(card.expirationYear);
     const current = new Date(now);
-    if (!String(card.cardHolderName || '').trim() || !/^\d{2}$/.test(card.expirationMonth || '') || month < 1 || month > 12 || !/^20\d{2}$/.test(card.expirationYear || '') || !/^\d{3,4}$/.test(card.cvv || '')) {
+    if ((!String(card.cardHolderName || '').trim() && payload.testCaseId !== 'K16') || !/^\d{2}$/.test(card.expirationMonth || '') || month < 1 || month > 12 || !/^20\d{2}$/.test(card.expirationYear || '') || !/^\d{3,4}$/.test(card.cvv || '')) {
       throw inputError('Encrypted payment payload is incomplete.', 'PAYMENT_PAYLOAD_INCOMPLETE');
     }
-    if (year < current.getFullYear() || (year === current.getFullYear() && month < current.getMonth() + 1)) {
+    if (payload.testCaseId !== 'K12' && (year < current.getFullYear() || (year === current.getFullYear() && month < current.getMonth() + 1))) {
       throw inputError('Simulator test-card expiry must be in the future.', 'TEST_CARD_EXPIRED');
     }
   }

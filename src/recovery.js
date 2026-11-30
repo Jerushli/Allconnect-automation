@@ -2,7 +2,8 @@
 
 const {
   sanitizeDiagnosticUrl,
-  safeDiagnosticLabel
+  safeDiagnosticLabel,
+  sanitizePortalMessages
 } = require('./diagnostics');
 
 const DEFAULT_RETRY = Object.freeze({
@@ -141,7 +142,11 @@ function classifyError(error, context = {}) {
     type = 'credit_check';
   } else if (/installation/.test(text)) {
     type = 'installation_selection';
-  } else if (/api|http|request failed|status code/.test(text)) {
+  } else if (/net::|navigation|page\.goto|\bgoto\b|page load|err_[a-z_]+/.test(text)) {
+    // A Playwright navigation error often contains an https:// URL, so test
+    // transport/navigation errors before the broader HTTP/API rule below.
+    type = 'navigation_or_load';
+  } else if (/\bapi\b|http (?:4|5)\d\d|request failed|status code/.test(text)) {
     type = 'api';
   } else if (/strict mode|strict locator|resolved to \d+ elements/.test(text)) {
     type = 'strict_locator';
@@ -155,8 +160,6 @@ function classifyError(error, context = {}) {
     type = 'form_validation';
   } else if (/target closed|browser has been closed|disconnected|crash|page closed/.test(text)) {
     type = 'browser_disconnected';
-  } else if (/navigation|net::|goto|page load|timeout/.test(text)) {
-    type = 'navigation_or_load';
   } else if (/simulator/.test(text)) {
     type = 'simulator';
   } else if (/unexpected page|unexpected transition|wrong page state/.test(text)) {
@@ -270,6 +273,51 @@ async function captureFailureDiagnostics(page, error, options = {}) {
     browser: await inspectBrowserState(page),
     capturedAt: new Date().toISOString()
   };
+  const rawFailureMessage = String(error?.message || '');
+  const networkCode = /net::(ERR_[A-Z_]+)/i.exec(rawFailureMessage)?.[1];
+  if (networkCode) diagnostics.failureMessage = `Portal navigation failed (${networkCode}).`;
+  else if (/navigation timeout|page\.goto.{0,80}timeout/i.test(rawFailureMessage)) {
+    diagnostics.failureMessage = 'Portal navigation timed out.';
+  }
+  const isSafeFailureMessage = /^(?:No matching (?:plan|provider|offer)\b|The requested (?:plan|provider|option)\b|The portal (?:did not|marked|could not)\b|Expected (?:one|exactly|at least)\b|Could not (?:enter|select)\b|The entered [A-Za-z ]+ could not be verified\.$)/i.test(rawFailureMessage);
+  const failureMessage = isSafeFailureMessage
+    ? sanitizePortalMessages([rawFailureMessage], options.sensitiveValues || [])[0]
+    : undefined;
+  if (failureMessage) diagnostics.failureMessage = failureMessage;
+  if (page && !page.isClosed()) {
+    const selector = [
+      '[data-ac-notice]', '[role="alertdialog"] p', '.ferr', '[role="alert"]', '[aria-live="assertive"]',
+      '.alert-danger', '.alert-error', '.field-error',
+      '.validation-error', '.invalid-feedback', '.text-danger'
+    ].join(', ');
+    const messages = [];
+    const frames = typeof page.frames === 'function'
+      ? page.frames()
+      : typeof page.mainFrame === 'function'
+        ? [page.mainFrame()]
+        : [];
+    for (const frame of frames) {
+      try {
+        messages.push(...await frame.locator(selector).evaluateAll(elements =>
+          elements
+            .filter(element => element.getClientRects().length > 0)
+            .map(element => (element.innerText || element.textContent || '').trim())
+            .filter(Boolean)
+        ));
+        messages.push(...await frame.locator('p, li, span, div, td, strong, small').evaluateAll(elements => {
+          const errorPattern = /error|invalid|not found|missing|required|declined|unable|problem|failed|service down|expired|suggestion|maintenance|cannot|does not serve|unavailable|incomplete|mismatch|out of stock|no (?:1-year pricing )?plans|promotion ended|call for pricing|locked|balance|identity|not eligible|phone not available|tv not available|p\s*o\s*box|unit number/i;
+          return elements
+            .filter(element => element.getClientRects().length > 0)
+            .map(element => (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(line => line.length > 0 && line.length <= 240 && errorPattern.test(line));
+        }));
+      } catch {
+        // A frame can be navigating or detached while diagnostics are collected.
+      }
+    }
+    const safeMessages = sanitizePortalMessages(messages, options.sensitiveValues || []);
+    if (safeMessages.length) diagnostics.portalMessages = safeMessages;
+  }
   diagnostics.screenshotOmitted = 'disabled_to_prevent_sensitive_capture';
   return diagnostics;
 }

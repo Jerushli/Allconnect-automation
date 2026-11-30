@@ -1,0 +1,56 @@
+{
+  "customer": {
+    "firstName": "ConcertDemo",
+    "middleInitial": "",
+    "lastName": "Simulator",
+    "zipCode": "12207",
+    "streetAddress": "123 Sample Street",
+    "unitType": "Apartment",
+    "unitNumber": "1",
+    "city": "Sample City",
+    "state": "NY",
+    "residenceType": "Apartment",
+    "ownership": "Rent",
+    "leadId": "1111111111",
+    "moving": "No",
+    "moveInDate": "",
+    "prefix": "Mr",
+    "phone": "2025550199",
+    "email": "concert-demo@example.test"
+  },
+  "customerType": "New",
+  "provider": "ProviderXX",
+  "speedMbps": 300,
+  "videoBundle": false,
+  "phoneService": false,
+  "equipment": "provider-modem",
+  "creditScenario": "approved-mock-profile",
+  "plan": {
+    "term": "1-year",
+    "monthlyPrice": 40,
+    "installationPrice": 0
+  },
+  "accountHolder": {
+    "isAccountHolder": true,
+    "isExistingProviderCustomer": false,
+    "ezEnroll": false,
+    "automaticPayments": true,
+    "readAcknowledgement": true,
+    "mailingAddressSameAsService": true,
+    "shippingAddressSameAsService": true
+  },
+  "execution": {
+    "mode": "demo",
+    "stopBeforeFinalOrderSubmission": false,
+    "submitDemoOrder": true
+  },
+  "checkout": {
+    "broadbandFactLabels": "not_requested",
+    "broadbandFactLabelsRead": true,
+    "equipment": "leased_gateway",
+    "nowTv": false
+  },
+  "installation": {
+    "type": "standard_shipping"
+  }
+}

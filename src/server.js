@@ -271,6 +271,7 @@ function createApp(options = {}) {
         failureCode: error.code === 'AUTOMATION_TIMEOUT' ? 'AUTOMATION_TIMEOUT' : failure.fieldFailure ? 'FIELD_VALIDATION_FAILED' : 'AUTOMATION_FAILED',
         failureStep: failure.step || null,
         fieldFailure: failure.fieldFailure || null,
+        ...(error.portalMessages?.length ? { portalMessages: error.portalMessages } : {}),
         reportSaved: Boolean(reportPath),
         message: failure.fieldFailure?.message || 'Scenario automation failed. Check the local execution report.'
       });
@@ -429,6 +430,7 @@ function createApp(options = {}) {
           failureCode: error.code === 'AUTOMATION_TIMEOUT' ? 'AUTOMATION_TIMEOUT' : failure.fieldFailure ? 'FIELD_VALIDATION_FAILED' : 'AUTOMATION_FAILED',
           failureStep: failure.step || null,
           fieldFailure: failure.fieldFailure || null,
+        ...(error.portalMessages?.length ? { portalMessages: error.portalMessages } : {}),
           message: failure.fieldFailure?.message || 'Automation failed. Check the local server logs and execution reports.'
         });
 

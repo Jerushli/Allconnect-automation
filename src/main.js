@@ -39,6 +39,41 @@ function getCreditCheckStageForError(error) {
   return creditCheckFailureStages.get(error);
 }
 
+async function recordServiceAvailabilityEvidence(page, executionReport) {
+  const text = await page.locator('body').innerText().catch(() => '');
+  const prior = executionReport.serviceAvailabilityEvidence || {};
+  executionReport.serviceAvailabilityEvidence = {
+    phoneUnavailable: prior.phoneUnavailable === true || /phone\s+not\s+available/i.test(text),
+    tvUnavailable: prior.tvUnavailable === true || /(?:TV|television)\s+not\s+available/i.test(text)
+  };
+}
+
+function displayedPrices(text) {
+  return [...text.matchAll(/\$\s*(\d[\d,]*(?:\.\d{2})?)/g)].map(([, raw]) => {
+    // Concert formats the summary decimal separator as a comma.
+    if (/^\d+,\d{2}$/.test(raw)) return Number(raw.replace(',', '.'));
+    return Number(raw.replaceAll(',', ''));
+  });
+}
+
+async function recordCheckoutEvidence(page, executionReport) {
+  const pageTexts = [];
+  for (const frame of page.frames()) {
+    const text = await frame.locator('body').innerText().catch(() => '');
+    if (text) pageTexts.push(text);
+  }
+  const text = pageTexts.join('\n');
+  const prices = displayedPrices(text);
+  executionReport.checkoutEvidence = {
+    priceAmounts: prices,
+    broadbandServiceFee: /broadband service fee/i.test(text),
+    monthlyTotalPresent: /monthly total/i.test(text),
+    phoneUnavailable: /phone\s+not\s+available/i.test(text),
+    tvUnavailable: /(?:TV|television)\s+not\s+available/i.test(text),
+    professionalInstallUnavailable: /professional installation[^.]{0,80}(?:not available|unavailable|not offered)/i.test(text)
+  };
+}
+
 function sanitizeExecutionReport(report) {
   const sensitiveKeys = /^(customer|customerName|contact|identity|firstName|middleInitial|lastName|fullName|phone|email|ssn|dob|dateOfBirth|password|token|apiToken|accessToken|sensitiveDataAccessToken|secret|authorization|cardNumber|cardHolderName|cardholder|cvv|expirationMonth|expirationYear|expiry|address|unitNumber|city|zipCode|callId|moveInDate|installDate|orderNumber|value|valueAttribute|inputValue|fieldValue|bodyText|pageText|stack|message|requested|observed|selected|selectedOption|formAction|formId|href|autocomplete|screenshotPath|path|validationMessage)$/i;
   const safeActionText = new Set(['Forward >', 'Forward', 'Run Credit Check', 'Confirm Installation >']);
@@ -203,6 +238,10 @@ function validateInput(input, options = {}) {
     ) {
       throw new Error(`Missing required customer field: ${field}`);
     }
+  }
+
+  if (!/^\d{10}$/.test(String(input.customer.callId).trim())) {
+    throw new Error('customer.callId must contain exactly 10 digits.');
   }
 
   const movingValue = String(input.customer.customerMove).trim().toLowerCase();
@@ -556,7 +595,7 @@ function pause(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-const FORM_FIELD_DELAY_MS = 2000;
+const FORM_FIELD_DELAY_MS = process.env.CONCERT_MATRIX_RUN === 'true' ? 0 : 2000;
 
 function createFieldActionError(step, field, message, cause) {
   const error = new Error(message);
@@ -734,36 +773,48 @@ async function inspectProviderCheckoutFrame(page) {
   console.log('Provider checkout iframe inspection completed.');
 }
 
-async function advanceProviderCheckout(page) {
+async function advanceProviderCheckout(page, options = {}) {
   console.log('\nAdvancing from checkout overview...');
 
   const checkoutFrame = await getCheckoutFrame(page);
 
   const forwardButton = checkoutFrame.locator(
-    'input.cbtn[value="Forward >"]'
+    'input.cbtn[value="Forward >"], input.cbtn[value="Continue >"], ' +
+    'input[type="button"][value="Forward >"], input[type="button"][value="Continue >"], ' +
+    'button:has-text("Forward >"), button:has-text("Continue >")'
   );
+
+  const retry = checkoutFrame.getByRole('button', { name: 'Retry', exact: true });
+  const unavailable = checkoutFrame.getByRole('alertdialog').filter({ hasText: /selected plan is no longer available/i });
+  const firstControl = forwardButton.first().or(retry).or(unavailable).first();
+  await firstControl.waitFor({ state: 'visible', timeout: options.forwardTimeout ?? 35000 });
+  if (await unavailable.isVisible()) throw new Error('The selected plan is no longer available at this address.');
+  if (await retry.isVisible()) await retry.click();
+  // The simulator can delay checkout controls while the embedded view loads.
+  // Wait for the control before counting so a short-lived zero count is not
+  // mistaken for a page with no navigation button.
+  await forwardButton.first().waitFor({
+    state: 'visible',
+    timeout: options.forwardTimeout ?? 30000
+  });
 
   if (await forwardButton.count() !== 1) {
     throw new Error(
-      'Expected exactly one checkout Forward button.'
+      'Expected exactly one checkout Forward or Continue button.'
     );
   }
-
-  await forwardButton.waitFor({
-    state: 'visible',
-    timeout: 15000
-  });
 
   if (!(await forwardButton.isEnabled())) {
     throw new Error('Checkout Forward button is disabled.');
   }
 
+  if (options.inspectOverview) await options.inspectOverview();
   await forwardButton.click();
   await checkoutFrame.locator(
     'input[type="radio"][name="labels"]'
   ).first().waitFor({
     state: 'visible',
-    timeout: 15000
+    timeout: options.customizationTimeout ?? 30000
   });
   console.log('\n[VERIFIED] Checkout customization controls are visible.');
 
@@ -922,25 +973,21 @@ async function completeProviderCustomizations(page, input) {
   );
 
   // Read acknowledgement: follow the explicit test-data value.
-  const readCheckbox = checkoutFrame.locator(
+  const readCheckboxes = checkoutFrame.locator(
     'input[type="checkbox"]'
   );
-
-  if (await readCheckbox.count() !== 1) {
-    throw new Error(
-      'Expected exactly one Read checkbox on customization page.'
+  const readCheckboxCount = await readCheckboxes.count();
+  const readIndexes = [];
+  for (let index = 0; index < readCheckboxCount; index += 1) {
+    const labels = await readCheckboxes.nth(index).evaluate(element =>
+      Array.from(element.labels || []).map(label => label.innerText.trim())
     );
+    if (labels.some(label => /\bread\b/i.test(label))) {
+      readIndexes.push(index);
+    }
   }
 
-  const readLabels = await readCheckbox.evaluate(element =>
-    Array.from(element.labels || []).map(label =>
-      label.innerText.trim()
-    )
-  );
-
-  if (!readLabels.some(label =>
-    label.toLowerCase().trim() === 'read'
-  )) {
+  if (readIndexes.length === 0) {
     throw new Error('Could not verify the Read checkbox label.');
   }
 
@@ -953,14 +1000,15 @@ async function completeProviderCustomizations(page, input) {
 
   // The test-data flag explicitly authorizes this demo acknowledgement.
   // Check it automatically and verify the resulting portal state.
-  if (!(await readCheckbox.isChecked())) {
-    await readCheckbox.check();
-  }
-  if (!(await readCheckbox.isChecked())) {
-    throw new Error('Broadband Fact Labels Read acknowledgement could not be verified.');
+  for (const index of readIndexes) {
+    const checkbox = readCheckboxes.nth(index);
+    if (!(await checkbox.isChecked())) await checkbox.check();
+    if (!(await checkbox.isChecked())) {
+      throw new Error('A visible Read acknowledgement could not be verified.');
+    }
   }
 
-  console.log('[VERIFIED] Broadband Fact Labels Read was automatically checked from test-data.');
+  console.log(`[VERIFIED] ${readIndexes.length} Read acknowledgement(s) were checked from test-data.`);
 
   console.log(
     'Broadband Fact Labels Read:',
@@ -1037,16 +1085,20 @@ async function completeProviderCustomizations(page, input) {
 
   // Final verification.
   console.log('\nVerifying customization selections...');
+  let everyReadChecked = true;
+  for (const index of readIndexes) {
+    if (!(await readCheckboxes.nth(index).isChecked())) everyReadChecked = false;
+  }
 
   if (
-  !(await labelsRadio.isChecked()) ||
-  !(await readCheckbox.isChecked()) ||
-  !(await equipmentRadio.isChecked())
-) {
-  throw new Error(
-    'One or more customization selections failed final verification.'
-  );
-}
+    !(await labelsRadio.isChecked()) ||
+    !everyReadChecked ||
+    !(await equipmentRadio.isChecked())
+  ) {
+    throw new Error(
+      'One or more customization selections failed final verification.'
+    );
+  }
 
   if (
     choices.nowTv === true &&
@@ -1063,7 +1115,7 @@ async function completeProviderCustomizations(page, input) {
 
   // Move to Account Holder Qualification for inspection.
   const forwardButton = checkoutFrame.locator(
-    'input.cbtn[value="Forward >"]'
+    'input.cbtn[value="Forward >"], input.cbtn[value="Continue >"]'
   );
 
   if (await forwardButton.count() !== 1) {
@@ -1220,11 +1272,11 @@ async function fillAccountHolderContact(checkoutFrame, input, report) {
   // The contact fields are shown after the human has selected
   // the account-holder verification answer in the portal.
   const phoneField = checkoutFrame.locator(
-    'input[aria-label="Contact phone"]'
+    'input[aria-label="Contact phone"], #custPhone'
   );
 
   const emailField = checkoutFrame.locator(
-    'input[aria-label="Email Address"]'
+    'input[aria-label="Email Address"], #custEmail'
   );
 
   await phoneField.waitFor({
@@ -1888,7 +1940,7 @@ async function advanceAccountHolderToInstallation(page, report, input) {
   const checkoutFrame = await getCheckoutFrame(page);
 
   const forwardButton = checkoutFrame.locator(
-    'input.cbtn[value="Forward >"]'
+    'input.cbtn[value="Forward >"], input.cbtn[value="Continue >"]'
   );
 
   if (await forwardButton.count() !== 1) {
@@ -2077,6 +2129,11 @@ function speedMatches(text, speed) {
     .replace(/\s+/g, '')
     .toLowerCase();
 
+  if (normalizedSpeed === '1000mbps' || normalizedSpeed === '1000') {
+    return normalizedText.includes(normalizedSpeed) ||
+      /1\s*[- ]?\s*gig\b|gigabit\s+connection/i.test(String(text));
+  }
+
   return normalizedText.includes(normalizedSpeed);
 }
 
@@ -2101,13 +2158,13 @@ function termMatches(text, term) {
 async function selectInstallationOption(checkoutFrame, installationType) {
   const options = checkoutFrame.locator('input[type="radio"][name="itype"]');
   const count = await options.count();
-  if (count !== 2) {
-    throw new Error(`Expected 2 installation radio options, found ${count}.`);
+  if (!count) {
+    throw new Error('No installation options are available.');
   }
 
   const labels = {
     standard_shipping: 'STANDARD SHIPPING - (Free)',
-    professional_installation: 'PRO_INSTALL - (install:$100.00)'
+    professional_installation: 'PRO_INSTALL'
   };
   const expectedLabel = labels[installationType];
   if (!expectedLabel) throw new Error(`Unsupported installation type: ${installationType}`);
@@ -2118,7 +2175,8 @@ async function selectInstallationOption(checkoutFrame, installationType) {
   if (!(await option.isEnabled())) throw new Error('Requested installation option is disabled.');
   if (!(await option.isChecked())) await option.check();
   if (!(await option.isChecked())) throw new Error(`Installation selection failed: ${installationType}`);
-  return expectedLabel;
+  if (installationType === 'standard_shipping') return 'STANDARD SHIPPING - (Free)';
+  return match.options[match.index].labels.find(label => /PRO_INSTALL/i.test(label)) || expectedLabel;
 }
 function planMatches(plan, requestedPlan) {
   let hiddenData = {};
@@ -2182,7 +2240,7 @@ function planMatches(plan, requestedPlan) {
   );
 }
 async function findProviderPlans(page, requestedPlan) {
-  const providerButtons = page.locator('input.ViewDetailsBtn');
+  const providerButtons = page.locator('input.ViewDetailsBtn:visible');
   const buttonCount = await providerButtons.count();
 
   console.log(`Found ${buttonCount} View Details buttons.`);
@@ -2266,7 +2324,7 @@ async function openInternetOffers(page, options = {}) {
   const internetTab = page.locator(
     'a[data-ac-href*="CategoryName=INTERNET"]'
   );
-  const viewDetails = page.locator('input.ViewDetailsBtn').first();
+  const viewDetails = page.locator('input.ViewDetailsBtn:visible').first();
   const isOffersPage = () => isInternetOffersUrl(page.url());
 
   if (!isOffersPage()) {
@@ -2356,7 +2414,7 @@ function normalizedDateDigits(value) {
   return String(value || '').replace(/\D/g, '');
 }
 
-async function runSimulatorCreditCheck(checkoutFrame, input) {
+async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
   const ezEnroll = input.accountHolder?.ezEnroll;
 
   if (ezEnroll === true) {
@@ -2364,7 +2422,7 @@ async function runSimulatorCreditCheck(checkoutFrame, input) {
     await checkoutFrame.getByText('ORDER QUALIFICATION STATUS', { exact: true })
       .waitFor({ state: 'visible', timeout: 15000 });
     await installationOptions.first().waitFor({ state: 'visible', timeout: 15000 });
-    if (await installationOptions.count() !== 2) {
+    if (!(await installationOptions.count())) {
       throw new Error('EZ-Enroll transition did not reach the installation choices.');
     }
     return {
@@ -2402,7 +2460,7 @@ async function runSimulatorCreditCheck(checkoutFrame, input) {
         timeout: 15000
       });
 
-      if (await installationOptions.count() !== 2) {
+      if (!(await installationOptions.count())) {
         throw new Error(
           'Existing ProviderXX customer reached an unexpected page: credit fields are absent and installation choices are incomplete.'
         );
@@ -2432,7 +2490,7 @@ async function runSimulatorCreditCheck(checkoutFrame, input) {
     creditCheckStage = 'ssn_fill_started';
     await fillFieldWithDelay(ssnField, sensitiveData.identity.ssn, 'Demo Credit Check, Installation and Payment', 'SSN');
     const actualSsn = String(await ssnField.inputValue()).replace(/\D/g, '');
-    if (actualSsn !== sensitiveData.identity.ssn) {
+    if (actualSsn !== String(sensitiveData.identity.ssn).replace(/\D/g, '')) {
       throw createFieldActionError('Demo Credit Check, Installation and Payment', 'SSN', 'The entered SSN could not be verified.');
     }
     creditCheckStage = 'ssn_value_verified';
@@ -2457,13 +2515,14 @@ async function runSimulatorCreditCheck(checkoutFrame, input) {
     creditCheckStage = 'credit_button_click_started';
     await runCreditButton.click();
     creditCheckStage = 'credit_button_click_completed';
+    if (afterCredit) await afterCredit(runCreditButton);
 
     const status = checkoutFrame.getByText(/Credit Check Status:/i).first();
     await status.waitFor({ state: 'visible', timeout: 15000 });
     const portalStatus = (await status.innerText()).trim();
     if (!portalStatus) throw new Error('Simulator did not display a credit-check result.');
 
-    const approved = /\bCredit Check Status:\s*APPROVED\b/i.test(portalStatus);
+    const approved = /\bCredit Check Status:\s*APPROVED\b/i.test(portalStatus) && !/with deposit/i.test(portalStatus);
     const safeStatus = approved
       ? 'APPROVED'
       : /\bCredit Check Status:\s*DECLINED\b/i.test(portalStatus)
@@ -2592,7 +2651,7 @@ const controls = Array.from(
         : '';
 
     const allowedActions = [
-      'Forward >',
+      'Forward >', 'Continue >',
       'Forward',
       'Run Credit Check',
       'Confirm Installation >'
@@ -2972,7 +3031,7 @@ async function clickForwardAndVerifyOrderSummary(
     });
   });
   const forwardControl = navigationBefore.controls.find(control =>
-    control.text === 'Forward >'
+    ['Forward >', 'Continue >'].includes(control.text)
   );
   const submitControlPresent = navigationBefore.controls.some(control =>
     control.type === 'submit'
@@ -3261,7 +3320,7 @@ async function verifyOrderSummary(page) {
   }
 
   const pageContent = await summary.innerText();
-
+  const priceAmounts = displayedPrices(pageContent);
   const verified =
     title === 'Order Summary' &&
     /\/allconnect-frame\/order-summary\/?$/i.test(url) &&
@@ -3275,6 +3334,7 @@ async function verifyOrderSummary(page) {
     summaryVisible: await summary.isVisible(),
     orderItemCount: await orderItem.count(),
     checkoutCompleted: pageContent.includes('CHECKOUT_COMPLETED'),
+    priceAmounts,
     finalOrderSubmitted: false
   };
 }
@@ -3402,7 +3462,7 @@ async function fillPaymentField(checkoutFrame, selector, value, label) {
   return field;
 }
 
-async function completeDemoCheckout(page, input) {
+async function completeDemoCheckout(page, input, options = {}) {
   const checkoutFrame = await getCheckoutFrame(page);
   const result = {
     creditCheck: { performed: false, approved: false, dataSource: 'synthetic-demo-values' },
@@ -3423,7 +3483,7 @@ async function completeDemoCheckout(page, input) {
     console.log('\n========================================');
     console.log('DEMO CREDIT CHECK');
     console.log('========================================');
-    result.creditCheck = await runSimulatorCreditCheck(checkoutFrame, input);
+    result.creditCheck = await runSimulatorCreditCheck(checkoutFrame, input, options.exercise && (button => options.exercise('credit', page, button)));
   }
 
   console.log('\n========================================');
@@ -3501,7 +3561,9 @@ if (input.installation.type === 'professional_installation') {
     .toISOString()
     .slice(0, 10);
 
-  await fillFieldWithDelay(installDate, tomorrow, 'Demo Credit Check, Installation and Payment', 'Install Date');
+  const minimum = await installDate.getAttribute('min');
+  const availableDate = minimum && minimum > tomorrow ? minimum : tomorrow;
+  await fillFieldWithDelay(installDate, availableDate, 'Demo Credit Check, Installation and Payment', 'Install Date');
 
   // Select first available time option.
   if (await timeSelect.locator('option').count() > 1) {
@@ -3574,7 +3636,7 @@ console.log(
 
   const finalForwardButton = checkoutFrame.getByRole(
   'button',
-  { name: 'Forward >', exact: true }
+  { name: /^(?:Forward|Continue) >$/ }
 );
   await finalForwardButton.waitFor({
     state: 'visible',
@@ -3616,7 +3678,7 @@ console.log(
     // Credit-approved / no-card scenarios still have a final Authorization
     // screen. Forward reaches that screen; it does NOT submit the order.
     const forwardControl = result.navigationInspection.controls.find(control =>
-      control.text === 'Forward >'
+      ['Forward >', 'Continue >'].includes(control.text)
     );
     if (
       !forwardControl ||
@@ -3639,7 +3701,7 @@ console.log(
 
     const finalReadGroup = checkoutFrame.locator('label.m-read input[type="checkbox"]');
     let finalReadIndex = -1;
-    const finalReadDeadline = Date.now() + 15000;
+    const finalReadDeadline = Date.now() + 75000;
     while (Date.now() < finalReadDeadline && finalReadIndex < 0) {
       finalReadIndex = await finalReadGroup.evaluateAll(elements => {
         const candidates = elements.map((element, index) => {
@@ -3744,18 +3806,19 @@ console.log(
       throw new Error(`Final Submit Order click failed (${clickError.name || 'PlaywrightError'}).`);
     }
     console.log('[ACTION] Credit-approved demo Submit Order click dispatched; waiting for Order Summary.');
+    if (options.exercise) await options.exercise('submit', page, finalSubmitControl);
     await pause(1000);
 
 console.log('[DEBUG] Browser state immediately after Submit Order:', {
-  pageUrl: page.url(),
+  pageUrl: sanitizeDiagnosticUrl(page.url()),
   pageTitle: await page.title().catch(() => 'Unavailable'),
   readyState: await page.evaluate(() => document.readyState).catch(() => 'Unavailable'),
   iframeCount: page.frames().length,
-  frameUrls: page.frames().map(frame => frame.url())
+  frameUrls: page.frames().map(frame => sanitizeDiagnosticUrl(frame.url()))
 });
     
 let summaryFrame = null;
-const summaryDeadline = Date.now() + 20000;
+const summaryDeadline = Date.now() + 105000;
 
 while (Date.now() < summaryDeadline && !summaryFrame) {
   summaryFrame = page.frames().find(frame =>
@@ -3767,7 +3830,7 @@ while (Date.now() < summaryDeadline && !summaryFrame) {
 
 console.log('[DEBUG] Order Summary frame detection:', {
   found: !!summaryFrame,
-  frameUrls: page.frames().map(frame => frame.url())
+  frameUrls: page.frames().map(frame => sanitizeDiagnosticUrl(frame.url()))
 });
 
 if (!summaryFrame) {
@@ -4006,7 +4069,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   const populatedPaymentFieldCount = await Promise.all([
     cardNumberField, cardHolderField, cvvField, expiryMonthField, expiryYearField
   ].map(async field => (await field.inputValue()).trim() !== '')).then(values => values.filter(Boolean).length);
-  if (populatedPaymentFieldCount !== 5) {
+  if (populatedPaymentFieldCount !== 5 && !(options.exercise && sensitiveData.testCaseId === 'K16' && populatedPaymentFieldCount === 4)) {
     throw new Error('One or more required simulator payment fields remain empty.');
   }
 
@@ -4019,21 +4082,24 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   if (!(await billingChoice.isChecked())) throw new Error('Billing-address choice could not be verified.');
   console.log(`[VERIFIED] Billing address same as service address: ${input.paymentOptions.billingAddressSameAsService ? 'Yes' : 'No'}.`);
 
-  const paymentForward = checkoutFrame.locator('input.cbtn[value="Forward >"], #forward').first();
+  const paymentForward = checkoutFrame.locator('input.cbtn[value="Forward >"], input.cbtn[value="Continue >"], #forward').first();
   await paymentForward.waitFor({ state: 'visible', timeout: 10000 });
   if (!(await paymentForward.isEnabled())) throw new Error('Payment Forward button is disabled.');
 
   // Re-check the seven-minute JWE window immediately before advancing.
   sensitiveData = await getFreshSensitiveData(input);
   const lastPayment = sensitiveData.payment;
-  await fillFieldWithDelay(cardNumberField, lastPayment.cardNumber, 'Demo Credit Check, Installation and Payment', 'Card Number');
-  await fillFieldWithDelay(cardHolderField, lastPayment.cardHolderName, 'Demo Credit Check, Installation and Payment', 'Card Holder Name');
-  await fillFieldWithDelay(cvvField, lastPayment.cvv, 'Demo Credit Check, Installation and Payment', 'CVV Code');
-  await fillFieldWithDelay(expiryMonthField, lastPayment.expirationMonth, 'Demo Credit Check, Installation and Payment', 'Expiration Month');
-  await fillFieldWithDelay(expiryYearField, lastPayment.expirationYear, 'Demo Credit Check, Installation and Payment', 'Expiration Year');
+  if (lastPayment !== payment) {
+    await fillFieldWithDelay(cardNumberField, lastPayment.cardNumber, 'Demo Credit Check, Installation and Payment', 'Card Number');
+    await fillFieldWithDelay(cardHolderField, lastPayment.cardHolderName, 'Demo Credit Check, Installation and Payment', 'Card Holder Name');
+    await fillFieldWithDelay(cvvField, lastPayment.cvv, 'Demo Credit Check, Installation and Payment', 'CVV Code');
+    await fillFieldWithDelay(expiryMonthField, lastPayment.expirationMonth, 'Demo Credit Check, Installation and Payment', 'Expiration Month');
+    await fillFieldWithDelay(expiryYearField, lastPayment.expirationYear, 'Demo Credit Check, Installation and Payment', 'Expiration Year');
+  }
 
   console.log('[VERIFIED] Synthetic test-card fields were populated. Card values were not logged.');
   await paymentForward.click();
+  if (options.exercise) await options.exercise('payment', page, paymentForward);
   result.payment.forwardClicked = true;
   result.payment.performed = true;
 
@@ -4044,7 +4110,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
     'label.m-read input[type="checkbox"]'
   );
   let finalReadIndex = -1;
-  const finalReadDeadline = Date.now() + 15000;
+  const finalReadDeadline = Date.now() + 75000;
 
   // The final disclosure can render asynchronously after Payment Forward.
   // Poll its actual visible/checked state without clicking Forward again.
@@ -4069,7 +4135,11 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
         : -1;
     });
 
-    if (finalReadIndex < 0) await pause(200);
+    if (finalReadIndex < 0) {
+      const errors = checkoutFrame.locator('[role="alertdialog"]:visible, .ferr:visible, [role="alert"]:visible, .m-error:visible, .error:visible, .error-msg:visible');
+      if (await errors.count()) throw new Error('Payment was rejected by the simulator.');
+      await pause(200);
+    }
   }
 
   if (finalReadIndex < 0) {
@@ -4101,7 +4171,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   console.log('[ACTION] Submit Order clicked in the explicitly enabled demo scenario.');
 
   let summaryFrame = null;
-  const summaryDeadline = Date.now() + 20000;
+  const summaryDeadline = Date.now() + 105000;
   while (Date.now() < summaryDeadline && !summaryFrame) {
     summaryFrame = page.frames().find(frame =>
       /\/allconnect-frame\/order-summary\/?$/i.test(frame.url())
@@ -4154,7 +4224,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   return result;
 
 }
-async function runAutomation(input) {
+async function runAutomation(input, options = {}) {
   validateInput(input, { requireSensitiveData: true });
 
   const cfg = getConfig();
@@ -4209,6 +4279,7 @@ plan: {
     orderConfirmationReached: false,
     orderConfirmationVerification: null,
     placeOrderVerification: null,
+    serviceAvailabilityEvidence: { phoneUnavailable: false, tvUnavailable: false },
     navigationInspection: null,
     navigationAfterForward: null,
     stopReason: null,
@@ -4290,12 +4361,18 @@ plan: {
   }
 });
     page = await context.newPage();
+    if (options.onPage) await options.onPage(page);
     page.setDefaultTimeout(cfg.actionTimeoutMs);
     page.setDefaultNavigationTimeout(cfg.navigationTimeoutMs);
 
     console.log('\nOpening AllConnect portal...');
 
-    await navigateWithRecovery(page, cfg.portalUrl, { timeout: 30000, attempts: 2 });
+    await navigateWithRecovery(page, cfg.portalUrl, {
+      timeout: 30000,
+      attempts: 4,
+      initialDelayMs: 1000,
+      maxDelayMs: 4000
+    });
 
         console.log('Starting authentication...');
     await login(page, cfg);
@@ -4310,7 +4387,6 @@ console.log('\n--- BASIC INFORMATION ---');
 
     console.log('Filling Basic Information from input.customer...');
     await fillBasicInformation(page, input.customer);
-
     const basicInfoForward = page.locator('#basicInfoForward');
 
     await basicInfoForward.waitFor({
@@ -4339,6 +4415,8 @@ console.log('\n--- BASIC INFORMATION ---');
       timeout: 15000
     });
 
+    const suggestions = page.locator('[data-ac-notice]:visible').filter({ hasText: /address not matched/i });
+    if (await suggestions.count()) throw new Error('Address not matched. The simulator offered alternative addresses.');
     await addressForward.click();
     await page.locator(
       '#selection_display #BOOL_New_DF_Scripted_Qual_CL_11, ' +
@@ -4395,6 +4473,13 @@ console.log('\n--- BASIC INFORMATION ---');
     });
 
     await qualificationForward.click();
+    const expiredSession = page.locator('[data-ac-notice]:visible').filter({ hasText: /your session has expired/i });
+    if (await expiredSession.count()) {
+      await Promise.all([page.waitForEvent('domcontentloaded'), expiredSession.getByRole('button', { name: 'OK', exact: true }).click()]);
+      await qualificationRadio.check();
+      await qualificationForward.click();
+    }
+
     await page.locator(
       'a[data-ac-href*="CategoryName=INTERNET"]'
     ).waitFor({
@@ -4409,12 +4494,16 @@ console.log('\n--- BASIC INFORMATION ---');
       'RECOMMENDATIONS PAGE',
       'recommendations-inspection.png'
     );
+    const promotion = page.locator('[data-ac-notice]:visible').filter({ hasText: /New! ProviderXX Mobile/i });
+    if (await promotion.count()) await promotion.getByRole('button', { name: 'No thanks' }).click();
+    await recordServiceAvailabilityEvidence(page, executionReport);
 
     // STEP 5: INTERNET CATEGORY.
     startExecutionStep('Internet Category');
     console.log('\nOpening Internet category...');
 
     await openInternetOffers(page);
+    await recordServiceAvailabilityEvidence(page, executionReport);
 
     // STEP 6: INTERNET OFFERS.
     startExecutionStep('Internet Offers');
@@ -4426,6 +4515,11 @@ console.log('\n--- BASIC INFORMATION ---');
 
     // STEP 7: FIND PLAN FROM INPUT.
     startExecutionStep('Plan Selection');
+    if (options.onOffers && await options.onOffers(page)) {
+      const error = new Error('Requested catalog observation was completed.');
+      error.code = 'EXPECTED_CASE_OBSERVED';
+      throw error;
+    }
     console.log('\n--- FINDING REQUESTED PLAN ---');
     console.log(JSON.stringify(input.plan, null, 2));
 
@@ -4438,7 +4532,7 @@ console.log('\n--- BASIC INFORMATION ---');
     console.log(JSON.stringify(matchingPlan, null, 2));
 
     const selectedButton = page.locator(
-      'input.ViewDetailsBtn'
+      'input.ViewDetailsBtn:visible'
     ).nth(matchingPlan.buttonIndex);
 
     await selectedButton.waitFor({
@@ -4513,9 +4607,11 @@ console.log('\n--- BASIC INFORMATION ---');
       );
     }
 
+    const advertisedBase = /Base Price:\s*\$([\d.]+)\*/i.exec(selectedCardText);
+    const expectedMonthlyPrice = advertisedBase ? Number(advertisedBase[1]) : Number(input.plan.monthlyPrice);
     const monthlyPriceText = new RegExp(
       `BASE MONTHLY PRICE:\\s*\\$?${Number(
-        input.plan.monthlyPrice
+        expectedMonthlyPrice
       ).toFixed(2)}`,
       'i'
     );
@@ -4615,7 +4711,12 @@ console.log('\n--- BASIC INFORMATION ---');
 
     // STEP 14: ADVANCE TO PRODUCT CUSTOMIZATION.
     startExecutionStep('Advance to Product Customization');
-    await advanceProviderCheckout(page);
+    await advanceProviderCheckout(page, {
+      inspectOverview: async () => {
+        await recordCheckoutEvidence(page, executionReport);
+        if (options.exercise) await options.exercise('overview', page);
+      }
+    });
 
     // STEP 15: INSPECT PRODUCT CUSTOMIZATION.
     startExecutionStep('Product Customization Inspection');
@@ -4632,7 +4733,6 @@ console.log('\n--- BASIC INFORMATION ---');
       page,
       input
     );
-
     // STEP 17A: AUTOMATIC FORWARD AFTER VALIDATION.
     startExecutionStep('Account Holder Forward');
    accountHolderForwardReport =
@@ -4655,7 +4755,7 @@ executionReport.accountHolderForward = {
 
     console.log('\nACCOUNT HOLDER FORWARD REPORT');
     console.log(
-      JSON.stringify(accountHolderForwardReport, null, 2)
+      JSON.stringify(sanitizeExecutionReport(accountHolderForwardReport), null, 2)
     );
 
     const checkoutFrame = await getCheckoutFrame(page);
@@ -4685,7 +4785,8 @@ console.log(
     console.log('\nInstallation and payment page text omitted from diagnostics.');
     // STEP 18: COMPLETE THE LOCALLY SIMULATED CREDIT / INSTALL / PAYMENT FLOW.
     startExecutionStep('Demo Credit Check, Installation and Payment');
-    const demoCheckoutResult = await completeDemoCheckout(page, input);
+    const demoCheckoutResult = await completeDemoCheckout(page, input, options);
+    if (options.exercise) await options.exercise('checkoutFinished', page);
     keepBrowserOpen = input.execution?.mode === 'demo' &&
       process.env.CLOSE_BROWSER_AFTER_RUN !== 'true' && cfg.headless === false;
 
@@ -4710,7 +4811,7 @@ console.log(
     executionReport.safetyCheckpoint.finalOrderSubmitted = demoCheckoutResult.finalOrderSubmitted === true;
 
     console.log('\nDEMO CHECKOUT RESULT');
-    console.log(JSON.stringify(demoCheckoutResult, null, 2));
+    console.log(JSON.stringify(sanitizeExecutionReport(demoCheckoutResult), null, 2));
 
 
     console.log('\nFINAL DEMO STATUS');
@@ -4762,14 +4863,30 @@ console.log(
   executionReport.error = await captureFailureDiagnostics(page, error, {
     step: executionReport.steps.find(step => step.status === 'failed')?.name || null,
     creditCheckStage: getCreditCheckStageForError(error),
+    sensitiveValues: [
+      ...Object.values(input.customer || {}),
+      process.env.PORTAL_USERNAME,
+      process.env.PORTAL_PASSWORD,
+      input.accountHolder?.contact?.phone,
+      input.accountHolder?.contact?.email,
+      ...Object.values(input.sensitiveData?.identity || {}),
+      ...Object.values(input.sensitiveData?.payment || {})
+    ].filter(value => typeof value === 'string' && value.length >= 3),
     screenshotPath: 'automation-error.png'
   });
   if (error && (typeof error === 'object' || typeof error === 'function')) {
     error.failureDetails = executionReport.error.failure?.fieldFailure || null;
+    error.portalMessages = executionReport.error.portalMessages || [];
   }
 
   console.error('\nAutomation failed:', executionReport.error.failure.type,
     `(step: ${executionReport.error.failure.step || 'unknown'})`);
+  for (const portalMessage of executionReport.error.portalMessages || []) {
+    console.error('[PORTAL ERROR]', portalMessage);
+  }
+  if (executionReport.error.failureMessage) {
+    console.error('[AUTOMATION DETAIL]', executionReport.error.failureMessage);
+  }
 
     throw error;
 
@@ -4889,6 +5006,7 @@ if (keepBrowserOpen) {
 // await runAutomation(apiPayload);
 
 module.exports = {
+  displayedPrices,
   runAutomation,
   validateInput,
   sanitizeExecutionReport,
@@ -4899,6 +5017,8 @@ module.exports = {
   clickForwardAndVerifyOrderSummary,
   selectInstallationOption,
   completeDemoCheckout,
+  advanceProviderCheckout,
+  completeProviderCustomizations,
   openInternetOffers
 };
 

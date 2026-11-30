@@ -1,9 +1,10 @@
+
 {
   "customer": {
     "firstName": "Demo",
     "middleInitial": "",
     "lastName": "Customer",
-    "zipCode": "12208",
+    "zipCode": "99903",
     "streetAddress": "123 ple Street",
     "unitType": "Apartment",
     "unitNumber": "1",
@@ -19,14 +20,14 @@
     "email": "newcustomer@example.test"
   },
   "customerType": "New",
-  "provider": "ProviderXX",
+  "provider": "ProviderVZ",
   "speedMbps": 300,
   "videoBundle": false,
   "phoneService": false,
   "equipment": "provider-modem",
   "creditScenario": "approved-mock-profile",
   "plan": {
-    "term": "1-year",
+    "term": "5.0",
     "monthlyPrice": 40,
     "installationPrice": 0
   },

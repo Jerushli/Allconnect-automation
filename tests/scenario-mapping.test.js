@@ -17,14 +17,15 @@ process.env.ALLOW_DEMO_ORDER_SUBMISSION = 'true';
 
 const scenarioFiles = listScenarioFiles();
 
-test('scenario runner lists the six checked-in scenario files in numeric order', () => {
+test('scenario runner lists the seven checked-in scenario files in numeric order', () => {
   expect(scenarioFiles).toEqual([
     'scenario-01-new-customer.json',
     'scenario-02-transfer-customer.json',
     'scenario-03-existing-provider-customer.json',
     'scenario-04-ez-enroll.json',
     'scenario-05-professional-installation.json',
-    'scenario-06-encrypted-identity.json'
+    'scenario-06-encrypted-identity.json',
+    'scenario-07-concert-test.json'
   ]);
 });
 
@@ -92,7 +93,7 @@ test('scenario runner resolves numeric and named selections to the intended file
 
   expect(resolveScenarioSelection('0', scenarioFiles)).toBeNull();
 
-  expect(() => resolveScenarioSelection('7', scenarioFiles))
+  expect(() => resolveScenarioSelection('8', scenarioFiles))
     .toThrow(/Invalid selection/);
 });
 
@@ -137,7 +138,7 @@ test('scenario runner reports unknown when automation report omits status', asyn
 });
 
 
-test('all six scenarios expose the expected sensitive-input branch', () => {
+test('all seven scenarios expose the expected sensitive-input branch', () => {
   for (const fileName of scenarioFiles) {
     const order = loadScenario(fileName);
     const input = mapLocalScenarioToAutomationInput(order);
