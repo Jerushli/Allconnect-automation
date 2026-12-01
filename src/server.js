@@ -5,6 +5,8 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const WebSocket = require('ws');
 
 const {
   runAutomation: defaultRunAutomation,
@@ -17,6 +19,7 @@ const { decryptJwe } = require('./encryption');
 const { ensureServerKeyPair } = require('./keyManagement');
 const { validateSensitivePayload, zeroSensitivePayload } = require('./sensitiveInput');
 const { JobManager } = require('./jobManager');
+const { JobEvents } = require('./jobEvents');
 
 function safeFailureCode(error) {
   if (/^(SSN_|DOB_|CVV_|EXPIRY_|TEST_CARD_|SENSITIVE_|IDENTITY_PAYLOAD_|PAYMENT_PAYLOAD_)[A-Z0-9_]*$/.test(String(error?.code || ''))) {
@@ -81,12 +84,27 @@ function createApp(options = {}) {
   const jweKeys = options.jweKeys || ensureServerKeyPair();
 
   const jobManager = options.jobManager || new JobManager({ filePath: options.jobStorePath });
+  const jobEvents = options.jobEvents || new JobEvents();
   app.locals.jobManager = jobManager;
+  app.locals.jobEvents = jobEvents;
 
-  async function executeQueuedAutomation(automationInput, jobId, cleanup) {
+  async function executeQueuedAutomation(automationInput, jobId, cleanup, monitorProgress = false) {
     automationInput.execution = { ...(automationInput.execution || {}), runId: jobId };
     try {
-      return await runAutomation(automationInput);
+      const report = await runAutomation(automationInput, monitorProgress ? { onProgress: step => jobEvents.progress(jobId, step) } : undefined);
+      if (!monitorProgress) return report;
+      const events = jobEvents.replay(jobId);
+      jobEvents.emit(jobId, {
+        event: report?.status === 'completed' ? 'job.completed' : 'job.failed',
+        status: report?.status === 'completed' ? 'completed' : 'failed',
+        step: events.filter(event => event.event === 'job.progress').length,
+        totalSteps: 10,
+        progress: report?.status === 'completed' ? 100 : events.filter(event => event.event === 'job.progress').length * 10,
+        stage: report?.status === 'completed' ? 'order_summary' : 'automation',
+        message: report?.status === 'completed' ? 'Automation completed successfully' : 'Automation did not complete successfully',
+        ...(report?.status === 'completed' ? { finalOrderSubmitted: report.finalOrderSubmitted === true || report.safetyCheckpoint?.finalOrderSubmitted === true } : { failureCode: 'AUTOMATION_FAILED' })
+      });
+      return report;
     } catch (error) {
       const failure = classifyError(error);
       if (error?.code === 'SENSITIVE_INPUT_EXPIRED') {
@@ -109,6 +127,37 @@ function createApp(options = {}) {
             ? 'SENSITIVE_INPUT_EXPIRED'
             : failure.fieldFailure ? 'FIELD_VALIDATION_FAILED' : 'AUTOMATION_FAILED';
       }
+      if (!monitorProgress) throw error;
+      const recordedProgress = jobEvents.replay(jobId).filter(event => event.event === 'job.progress');
+      const classified = classifyError(error);
+      const safeFailedStages = new Map([
+        ['Portal Login', 'portal_login'], ['Basic Information', 'basic_information'],
+        ['Address Validation', 'address_validation'], ['Customer Qualification', 'customer_qualification'],
+        ['Recommendations', 'recommendations'], ['Internet Offers', 'plan_selection'], ['Plan Selection', 'plan_selection'],
+        ['Checkout Inspection', 'checkout'], ['Apply Customizations', 'product_customization'],
+        ['Account Holder Forward', 'account_holder_qualification'],
+        ['Demo Credit Check, Installation and Payment', 'installation_payment']
+      ]);
+      const knownCodes = new Set([
+        'AUTOMATION_TIMEOUT', 'SENSITIVE_INPUT_EXPIRED', 'DOB_FORMAT_INVALID',
+        'DOB_DATE_INVALID', 'TEST_CARD_UNSUPPORTED', 'TEST_CARD_EXPIRED',
+        'IDENTITY_PAYLOAD_INCOMPLETE', 'PAYMENT_PAYLOAD_INCOMPLETE',
+        'SENSITIVE_PAYLOAD_INVALID', 'SENSITIVE_TTL_INVALID'
+      ]);
+      const typeCodes = {
+        simulator: 'SIMULATOR_FAILED', credit_check: 'CREDIT_CHECK_FAILED',
+        installation_selection: 'INSTALLATION_FAILED', navigation_or_load: 'NAVIGATION_FAILED',
+        authentication: 'AUTHENTICATION_FAILED', timeout: 'AUTOMATION_TIMEOUT',
+        form_validation: 'FIELD_VALIDATION_FAILED'
+      };
+      const safeCode = knownCodes.has(error?.code) ? error.code : (typeCodes[error?.failureType || classified.type] || 'AUTOMATION_FAILED');
+      jobEvents.emit(jobId, {
+        event: 'job.failed', status: 'failed', step: recordedProgress.length,
+        totalSteps: 10, progress: recordedProgress.length * 10,
+        stage: safeFailedStages.get(error?.failureStep) || safeFailedStages.get(classified.step) || 'automation',
+        failureCode: safeCode,
+        message: 'Automation failed. Check the local execution report.'
+      });
       throw error;
     } finally {
       if (typeof cleanup === 'function') cleanup();
@@ -315,11 +364,17 @@ function createApp(options = {}) {
     }
 
     try {
-      const queued = jobManager.enqueue(() => executeQueuedAutomation(automationInput, queued.job.id, () => zeroSensitivePayload(decryptedSensitiveData)), { source: 'async_scenario_api', onCancel: () => zeroSensitivePayload(decryptedSensitiveData) });
+      const queued = jobManager.enqueue(() => executeQueuedAutomation(automationInput, queued.job.id, () => zeroSensitivePayload(decryptedSensitiveData), true), { source: 'async_scenario_api', onCancel: () => {
+        zeroSensitivePayload(decryptedSensitiveData);
+        jobEvents.emit(queued.job.id, { event: 'job.cancelled', status: 'cancelled', message: 'Queued automation job was cancelled.' });
+      } });
+      const subscriptionTicket = jobEvents.issueTicket(queued.job.id);
+      jobEvents.emit(queued.job.id, { event: 'job.queued', status: 'queued', message: 'Automation job accepted and queued.' });
       return res.status(202).json({
         jobId: queued.job.id,
         status: queued.job.status,
         statusUrl: `/api/jobs/${queued.job.id}`,
+        subscriptionTicket,
         message: 'Automation job accepted and queued.'
       });
     } catch (error) {
@@ -481,7 +536,9 @@ function createApp(options = {}) {
 function startServer() {
   const app = createApp();
 
-  const server = app.listen(PORT, '127.0.0.1', () => {
+  const server = http.createServer(app);
+  attachWebSocket(server, app.locals.jobManager, app.locals.jobEvents, process.env.API_TOKEN);
+  server.listen(PORT, '127.0.0.1', () => {
     console.log('\n======================================');
     console.log(' ALLCONNECT AUTOMATION API');
     console.log('======================================');
@@ -534,6 +591,62 @@ function startServer() {
   return server;
 }
 
+function attachWebSocket(server, jobManager, jobEvents, apiToken = process.env.API_TOKEN) {
+  const sockets = new WebSocket.Server({ noServer: true, maxPayload: 1024 });
+  server.on('upgrade', (request, socket, head) => {
+    let url;
+    try { url = new URL(request.url, 'http://localhost'); } catch { socket.destroy(); return; }
+    if (url.pathname !== '/ws') { socket.destroy(); return; }
+    const jobId = url.searchParams.get('jobId');
+    const ticket = url.searchParams.get('ticket');
+    const authorization = request.headers.authorization;
+    let validApiToken = false;
+    if (apiToken && typeof authorization === 'string') {
+      const received = Buffer.from(authorization);
+      const expected = Buffer.from(`Bearer ${apiToken}`);
+      validApiToken = received.length === expected.length && crypto.timingSafeEqual(received, expected);
+    }
+    if (!jobId || !jobManager.get(jobId) || !jobEvents.authorize(jobId, ticket) || (authorization && !validApiToken)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, client => sockets.emit('connection', client, jobId));
+  });
+  sockets.on('connection', (client, jobId) => {
+    let closed = false;
+    const send = event => {
+      if (client.readyState !== WebSocket.OPEN) return;
+      if (client.bufferedAmount > 1024 * 1024) return client.terminate();
+      client.send(JSON.stringify(event), error => {
+        if (error) return client.terminate();
+        if (['job.completed', 'job.failed', 'job.cancelled'].includes(event.event) && client.readyState === WebSocket.OPEN) client.close(1000, 'Job finished');
+      });
+    };
+    const queued = [];
+    let replaying = true;
+    const unsubscribe = jobEvents.subscribe(jobId, event => replaying ? queued.push(event) : send(event));
+    const replay = jobEvents.replay(jobId);
+    for (const event of replay) send(event);
+    replaying = false;
+    const lastSequence = replay[replay.length - 1]?.sequence || 0;
+    for (const event of queued) if (event.sequence > lastSequence) send(event);
+    const last = replay[replay.length - 1];
+    if (last && ['job.completed', 'job.failed', 'job.cancelled'].includes(last.event)) client.close(1000, 'Job finished');
+    const heartbeat = setInterval(() => {
+      if (client.isAlive === false) return client.terminate();
+      client.isAlive = false;
+      client.ping();
+    }, 30000);
+    client.isAlive = true;
+    client.on('pong', () => { client.isAlive = true; });
+    client.on('message', () => client.close(1008, 'Monitoring only'));
+    client.on('close', () => { if (closed) return; closed = true; clearInterval(heartbeat); unsubscribe(); });
+    client.on('error', () => client.terminate());
+  });
+  return sockets;
+}
+
 // Only start listening when this file is run directly.
 if (require.main === module) {
   startServer();
@@ -543,5 +656,6 @@ module.exports = {
   createApp,
   startServer,
   safeFailureCode,
-  saveApiFailureReport
+  saveApiFailureReport,
+  attachWebSocket
 };

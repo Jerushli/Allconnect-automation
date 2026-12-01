@@ -32,6 +32,12 @@ const { validateSensitivePayload, isSensitivePayloadFresh, zeroSensitivePayload 
 const checkoutFrameCache = new WeakMap();
 const creditCheckFailureStages = new WeakMap();
 
+function notifyProgress(callback, step) {
+  try {
+    if (typeof callback === 'function') callback(step);
+  } catch { /* Optional progress monitoring must not interrupt automation. */ }
+}
+
 function getCreditCheckStageForError(error) {
   if (!error || (typeof error !== 'object' && typeof error !== 'function')) {
     return undefined;
@@ -4306,6 +4312,7 @@ plan: {
       activeExecutionStep.record.finishedAt = new Date(now).toISOString();
       activeExecutionStep.record.durationMs =
         now - activeExecutionStep.startedAt;
+      notifyProgress(options.onProgress, activeExecutionStep.record.name);
     }
 
     const record = {
@@ -4333,6 +4340,7 @@ plan: {
     activeExecutionStep.record.finishedAt = new Date(now).toISOString();
     activeExecutionStep.record.durationMs =
       now - activeExecutionStep.startedAt;
+    if (status === 'completed') notifyProgress(options.onProgress, activeExecutionStep.record.name);
 
     activeExecutionStep = null;
   }
@@ -4877,6 +4885,8 @@ console.log(
   if (error && (typeof error === 'object' || typeof error === 'function')) {
     error.failureDetails = executionReport.error.failure?.fieldFailure || null;
     error.portalMessages = executionReport.error.portalMessages || [];
+    error.failureStep = executionReport.error.failure?.step || null;
+    error.failureType = executionReport.error.failure?.type || 'automation';
   }
 
   console.error('\nAutomation failed:', executionReport.error.failure.type,
@@ -5011,6 +5021,7 @@ module.exports = {
   validateInput,
   sanitizeExecutionReport,
   getCreditCheckStageForError,
+  notifyProgress,
   runSimulatorCreditCheck,
   collectOrderSummaryEvidence,
   hasVerifiedOrderSummary,

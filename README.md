@@ -150,6 +150,42 @@ node --check src/main.js
 
 Automated tests cover JWE round-trip and tamper detection, seven-minute expiry, backend public-key publication and JWE decryption, scenario mapping, synthetic card entry, card-type and billing selection, final authorization, Order Summary safe-stop reporting, API validation, navigation, installation selection, recovery, single-worker job execution, queued cancellation, and persistent job history. These tests do not replace a live run against the demo portal.
 
+## Async job progress over WebSocket
+
+The API starts automation through the existing authenticated `POST /api/jobs` endpoint. The response keeps its existing fields and adds a random job-scoped `subscriptionTicket`:
+
+```json
+{
+  "jobId": "<uuid>",
+  "status": "queued",
+  "statusUrl": "/api/jobs/<uuid>",
+  "subscriptionTicket": "<opaque-ticket>",
+  "message": "Automation job accepted and queued."
+}
+```
+
+Connect to `ws://<host>:<API_PORT>/ws?jobId=<uuid>&ticket=<subscriptionTicket>` (use `wss://` behind TLS). The ticket is a bearer credential scoped to that single job, so treat it as secret. The shared API token is still required for REST calls and is never put in the WebSocket URL. A job ID without its ticket is unauthorized. The WebSocket is monitoring-only; incoming client messages close the connection.
+
+Backend clients can also send the existing API Bearer token in the upgrade headers; the scoped ticket is still required:
+
+```js
+const socket = new WebSocket(wsUrl, {
+  headers: { Authorization: `Bearer ${apiToken}` }
+});
+```
+
+The local browser demo uses the scoped ticket without the API token because browser WebSockets cannot set custom headers.
+
+Each subscriber receives the in-memory event history in sequence order, followed by new events. Reconnecting with the same job ID and ticket replays the full history; clients can deduplicate by `(jobId, sequence)`. A terminal `job.completed`, `job.failed`, or queued `job.cancelled` event is sent before the subscription closes. Automation uses the existing single-worker queue and continues when no client is connected.
+
+Progress reports 10 milestones based on the existing orchestration: Portal Login, Basic Information, Address Validation, Customer Qualification, Recommendations, Plan Selection, Checkout, Product Customization, Account Holder Qualification, and Installation/Payment through the existing Order Summary stopping point. Percentages represent completed milestones. Safe allowlisted messages are used; payloads, portal text, JWE values, and identity/payment details are excluded. Completion reports the actual `finalOrderSubmitted` result; the normal Order Summary safe stop reports `false`.
+
+Start the local API with `npm run api` (set `API_PORT`, `API_TOKEN`, and the existing portal/JWE configuration as required). To monitor a job in the local demonstration page, open `websocket-demo.html`, enter the API base URL, job ID and ticket returned by `POST /api/jobs`, then connect. The page keeps the ticket only in its current page session and supports disconnect/reconnect and replay.
+
+The WebSocket event history and subscription tickets are held in memory until process restart. This intentionally retains all job events for the server lifetime; memory use grows with the number of jobs and their events. The history is not written to disk. Keep the API behind a trusted local/private network until deployed with TLS and appropriate network controls; use `wss://` when TLS terminates at the application or its reverse proxy.
+
+Run focused transport tests with `npx playwright test tests/websocket-progress.test.js`; run the complete regression suite with `npx playwright test`.
+
 ## Data handling
 
 - Use synthetic demo identity and payment values only.

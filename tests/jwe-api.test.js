@@ -1,15 +1,20 @@
 'use strict';
 
 const crypto = require('crypto');
+const http = require('http');
 const { test, expect } = require('@playwright/test');
+const WebSocket = require('ws');
 const sampleOrder = require('../test-data/sample-order.json');
 const { createApp } = require('../src/server');
 const { encryptJwe, getKeyId } = require('../src/encryption');
 const { SENSITIVE_TTL_MS } = require('../src/sensitiveInput');
+const { attachWebSocket } = require('../src/server');
 
 let server;
 let baseUrl;
 let capturedInput;
+let testApp;
+let failAsyncAutomation = false;
 const token = 'jwe-test-api-token';
 const pair = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -54,10 +59,10 @@ async function postJob(payload) {
 
 test.describe('JWE scenario API', () => {
   test.beforeAll(async () => {
-    const app = createApp({
+    testApp = createApp({
       apiToken: token,
       jweKeys: keys,
-      runAutomation: async input => {
+      runAutomation: async (input, options) => {
         // The API deliberately zeroes decrypted secrets after the runner returns.
         // Snapshot only inside the runner so this test verifies delivery without
         // requiring sensitive values to remain in memory after completion.
@@ -71,10 +76,22 @@ test.describe('JWE scenario API', () => {
               : undefined
           }
         };
+        if (options?.onProgress) {
+          const steps = ['Portal Login', 'Basic Information', 'Address Validation', 'Customer Qualification', 'Recommendations', 'Plan Selection', 'Checkout Inspection', 'Apply Customizations', 'Account Holder Forward', 'Demo Credit Check, Installation and Payment'];
+          for (const step of steps.slice(0, failAsyncAutomation ? 9 : 10)) options.onProgress(step);
+        }
+        if (failAsyncAutomation && options?.onProgress) {
+          failAsyncAutomation = false;
+          const failure = new Error('simulator failure');
+          failure.failureStep = 'Demo Credit Check, Installation and Payment';
+          throw failure;
+        }
         return { status: 'completed', summary: {}, steps: [], safetyCheckpoint: {} };
       }
     });
-    server = app.listen(0, '127.0.0.1');
+    server = http.createServer(testApp);
+    attachWebSocket(server, testApp.locals.jobManager, testApp.locals.jobEvents);
+    server.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
@@ -107,6 +124,8 @@ test.describe('JWE scenario API', () => {
     expect(response.status).toBe(202);
     expect(accepted.status).toBe('queued');
     expect(accepted.jobId).toBeTruthy();
+    expect(typeof accepted.subscriptionTicket).toBe('string');
+    expect(accepted.subscriptionTicket).toHaveLength(43);
 
     let job;
     for (let attempt = 0; attempt < 30; attempt += 1) {
@@ -121,8 +140,37 @@ test.describe('JWE scenario API', () => {
 
     expect(job.status).toBe('completed');
     expect(job.outcome).toBe('completed');
+    const events = testApp.locals.jobEvents.replay(accepted.jobId);
+    const progress = events.filter(event => event.event === 'job.progress');
+    expect(progress).toHaveLength(10);
+    expect(progress.map(event => event.progress)).toEqual([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
+    expect(progress.map(event => event.sequence)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(events.at(-1)).toMatchObject({ event: 'job.completed', finalOrderSubmitted: false });
+    const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?jobId=${accepted.jobId}&ticket=${accepted.subscriptionTicket}`);
+    const replayed = [];
+    socket.on('message', message => replayed.push(JSON.parse(message.toString())));
+    await new Promise(resolve => socket.once('close', resolve));
+    expect(replayed.map(event => event.sequence)).toEqual(events.map(event => event.sequence));
+    expect(replayed.at(-1).event).toBe('job.completed');
     expect(JSON.stringify(job)).not.toContain('123456789');
     expect(capturedInput.sensitiveData.identity).toEqual({ ssn: '123456789', dob: '01/02/1990' });
+  });
+
+  test('reports a sanitized failed stage and retains only completed progress', async () => {
+    failAsyncAutomation = true;
+    const response = await postJob(identityPayload());
+    const accepted = await response.json();
+    expect(response.status).toBe(202);
+    let job;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      job = testApp.locals.jobManager.get(accepted.jobId);
+      if (job?.status === 'failed') break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(job.status).toBe('failed');
+    const events = testApp.locals.jobEvents.replay(accepted.jobId);
+    expect(events.at(-1)).toMatchObject({ event: 'job.failed', stage: 'installation_payment', failureCode: 'SIMULATOR_FAILED', progress: 90 });
+    expect(JSON.stringify(events)).not.toContain('simulator failure');
   });
 
   test('rejects invalid decrypted identity with a safe failure code and writes a report', async () => {
