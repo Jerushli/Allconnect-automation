@@ -14,7 +14,12 @@ const SAFE_STAGES = new Map([
   ['Account Holder Forward', ['account_holder_qualification', 'Account holder qualification completed']],
   ['Demo Credit Check, Installation and Payment', ['installation_payment', 'Installation and payment completed']]
 ]);
-const EVENT_FIELDS = new Set(['event', 'status', 'step', 'totalSteps', 'progress', 'stage', 'message', 'finalOrderSubmitted', 'failureCode']);
+const ACTIVITY_STAGES = new Set([...SAFE_STAGES.values()].map(([stage]) => stage));
+const EVENT_FIELDS = new Set([
+  'event', 'status', 'step', 'totalSteps', 'progress', 'stage', 'message',
+  'finalOrderSubmitted', 'failureCode', 'failureCategory', 'failedStage',
+  'failedStep', 'lastCompletedStage', 'activityId', 'activityStatus', 'completedSteps'
+]);
 
 class JobEvents {
   constructor() {
@@ -71,6 +76,26 @@ class JobEvents {
       event: 'job.progress', status: 'running', step: completed.length + 1,
       totalSteps: 10, progress: Math.round((completed.length + 1) * 10),
       stage: milestone[0], message: milestone[1]
+    });
+  }
+
+  activity(jobId, activity) {
+    if (!activity || !ACTIVITY_STAGES.has(activity.stage) ||
+      !/^[a-z][a-z0-9_]{2,63}$/.test(activity.activityId || '') ||
+      !['started', 'completed', 'failed'].includes(activity.activityStatus) ||
+      typeof activity.message !== 'string' || !activity.message.trim()) return null;
+    const completedEvents = this.replay(jobId).filter(event => event.event === 'job.progress');
+    const completedSteps = completedEvents.length;
+    return this.emit(jobId, {
+      event: 'job.activity',
+      status: 'running',
+      stage: activity.stage,
+      activityId: activity.activityId,
+      activityStatus: activity.activityStatus,
+      completedSteps,
+      totalSteps: 10,
+      progress: completedSteps * 10,
+      message: activity.message.slice(0, 300)
     });
   }
 }

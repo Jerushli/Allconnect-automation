@@ -57,12 +57,35 @@ test.describe('job progress WebSocket', () => {
     await new Promise(resolve => client.once('open', resolve));
     events.progress(job.job.id, 'Portal Login');
     events.progress(job.job.id, 'Portal Login');
+    events.activity(job.job.id, {
+      stage: 'basic_information', activityId: 'customer_name_filled',
+      activityStatus: 'completed', message: 'Customer name filled.'
+    });
     events.emit('another-job', { event: 'job.progress', status: 'running', message: 'safe' });
-    await expect.poll(() => received.length).toBe(2);
-    expect(received.map(event => event.sequence)).toEqual([1, 2]);
+    await expect.poll(() => received.length).toBe(3);
+    expect(received.map(event => event.sequence)).toEqual([1, 2, 3]);
     expect(received[1]).toMatchObject({ event: 'job.progress', step: 1, totalSteps: 10, progress: 10 });
+    expect(received[2]).toMatchObject({ event: 'job.activity', progress: 10, completedSteps: 1 });
     expect(JSON.stringify(received)).not.toMatch(/ssn|dob|cardNumber|cvv|jwe/i);
     client.close();
+  });
+
+  test('records activity without advancing milestone progress and excludes unapproved fields', () => {
+    events.progress(job.job.id, 'Portal Login');
+    const activity = events.activity(job.job.id, {
+      stage: 'basic_information', activityId: 'customer_name_filled',
+      activityStatus: 'completed', message: 'Customer name filled',
+      ssn: '123456789', sensitiveData: { dob: '01/02/1990' }
+    });
+    expect(activity).toMatchObject({
+      event: 'job.activity', sequence: 3, stage: 'basic_information',
+      activityId: 'customer_name_filled', activityStatus: 'completed',
+      completedSteps: 1, totalSteps: 10, progress: 10
+    });
+    expect(activity).not.toHaveProperty('ssn');
+    expect(activity).not.toHaveProperty('sensitiveData');
+    expect(events.activity(job.job.id, { ...activity, stage: 'unsafe', activityId: 'raw' })).toBeNull();
+    expect(events.replay(job.job.id).filter(event => event.event === 'job.progress')).toHaveLength(1);
   });
 
   test('replays terminal events and closes the subscription', async () => {

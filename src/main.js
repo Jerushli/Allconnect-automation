@@ -10,7 +10,8 @@ const {
   captureRedactedScreenshot,
   sanitizeDiagnosticUrl,
   safeDiagnosticLabel,
-  redactDiagnosticText
+  redactDiagnosticText,
+  sanitizePortalMessages
 } = require('./diagnostics');
 const {
   classifyError,
@@ -26,11 +27,35 @@ const {
   inspectBasicInformation,
   fillBasicInformation
 } = require('./basicInformation');
+const { notifyActivity } = require('./activity');
 const diagnosticInspectionsEnabled =
   process.env.AUTOMATION_DIAGNOSTICS === 'true';
 const { validateSensitivePayload, isSensitivePayloadFresh, zeroSensitivePayload } = require('./sensitiveInput');
 const checkoutFrameCache = new WeakMap();
 const creditCheckFailureStages = new WeakMap();
+
+const EXECUTION_ACTIVITIES = new Map([
+  ['Portal Login', { stage: 'portal_login', activityId: 'portal_connecting', startedMessage: 'Connecting to portal.' }],
+  ['Basic Information', { stage: 'basic_information', activityId: 'basic_information_filled', message: 'Basic information filled and verified.' }],
+  ['Address Validation', { stage: 'address_validation', activityId: 'address_validation_started', startedMessage: 'Validating service address.', message: 'Service address validation completed.' }],
+  ['Customer Qualification', { stage: 'customer_qualification', activityId: 'customer_qualification_selected', startedMessage: 'Selecting customer type.', message: 'Customer qualification selected and verified.' }],
+  ['Recommendations', { stage: 'recommendations', activityId: 'recommendations_loading', startedMessage: 'Loading service recommendations.' }],
+  ['Internet Category', { stage: 'recommendations', activityId: 'internet_category_opened', message: 'Internet service category opened.' }],
+  ['Internet Offers', { stage: 'recommendations', activityId: 'available_plans_loaded', message: 'Available internet plans retrieved.' }],
+  ['Plan Selection', { stage: 'plan_selection', activityId: 'plan_search_started', startedMessage: 'Searching for the requested plan.' }],
+  ['Open Plan Details', { stage: 'plan_selection', activityId: 'plan_details_opened', message: 'Matching plan details opened.' }],
+  ['Plan Verification', { stage: 'plan_selection', activityId: 'plan_details_verified', message: 'Requested plan details verified.' }],
+  ['Add Plan to Order', { stage: 'plan_selection', activityId: 'plan_added_to_cart', message: 'Verified plan added to cart.' }],
+  ['Cart Verification', { stage: 'checkout', activityId: 'cart_plan_verified', message: 'Requested plan verified in cart.' }],
+  ['Open Checkout', { stage: 'checkout', activityId: 'checkout_opened', startedMessage: 'Opening checkout.' }],
+  ['Checkout Inspection', { stage: 'checkout', activityId: 'checkout_controls_detected', message: 'Checkout options detected.' }],
+  ['Advance to Product Customization', { stage: 'product_customization', activityId: 'customization_opened', message: 'Product customization opened.' }],
+  ['Product Customization Inspection', { stage: 'product_customization', activityId: 'customization_options_detected', message: 'Customization options detected.' }],
+  ['Apply Customizations', { stage: 'product_customization', activityId: 'customizations_verified', message: 'Requested customizations applied and verified.' }],
+  ['Account Holder Validation', { stage: 'account_holder_qualification', activityId: 'account_holder_validation_started', startedMessage: 'Verifying account holder details.' }],
+  ['Account Holder Forward', { stage: 'account_holder_qualification', activityId: 'account_holder_forward_started', startedMessage: 'Submitting account holder qualification.' }],
+  ['Demo Credit Check, Installation and Payment', { stage: 'installation_payment', activityId: 'installation_payment_started', startedMessage: 'Processing credit, installation and payment.' }]
+]);
 
 function notifyProgress(callback, step) {
   try {
@@ -932,7 +957,7 @@ async function inspectProviderCustomizations(page) {
 // APPLY PRODUCT CUSTOMIZATIONS
 // ============================================================
 
-async function completeProviderCustomizations(page, input) {
+async function completeProviderCustomizations(page, input, onActivity) {
   console.log('\n========================================');
   console.log('APPLYING INPUT-BASED CUSTOMIZATIONS');
   console.log('========================================');
@@ -977,6 +1002,10 @@ async function completeProviderCustomizations(page, input) {
     'Broadband Fact Labels:',
     choices.broadbandFactLabels
   );
+  notifyActivity(onActivity, {
+    stage: 'product_customization', activityId: 'broadband_fact_labels_applied',
+    activityStatus: 'completed', message: 'Broadband Fact Labels preference applied.'
+  });
 
   // Read acknowledgement: follow the explicit test-data value.
   const readCheckboxes = checkoutFrame.locator(
@@ -1015,6 +1044,10 @@ async function completeProviderCustomizations(page, input) {
   }
 
   console.log(`[VERIFIED] ${readIndexes.length} Read acknowledgement(s) were checked from test-data.`);
+  notifyActivity(onActivity, {
+    stage: 'product_customization', activityId: 'customization_read_acknowledged',
+    activityStatus: 'completed', message: 'Required customization Read acknowledgement checked.'
+  });
 
   console.log(
     'Broadband Fact Labels Read:',
@@ -1051,6 +1084,10 @@ async function completeProviderCustomizations(page, input) {
   }
 
   console.log('Equipment:', choices.equipment);
+  notifyActivity(onActivity, {
+    stage: 'product_customization', activityId: 'equipment_preference_selected',
+    activityStatus: 'completed', message: 'Equipment preference selected and verified.'
+  });
 
   // NOW TV.
   const nowTvGroup = checkoutFrame.locator(
@@ -1088,6 +1125,10 @@ async function completeProviderCustomizations(page, input) {
 
     console.log('NOW TV not selected.');
   }
+  notifyActivity(onActivity, {
+    stage: 'product_customization', activityId: 'now_tv_preference_verified',
+    activityStatus: 'completed', message: `NOW TV preference verified: ${choices.nowTv === true ? 'selected' : 'not selected'}.`
+  });
 
   // Final verification.
   console.log('\nVerifying customization selections...');
@@ -1114,6 +1155,10 @@ async function completeProviderCustomizations(page, input) {
   }
 
   console.log('All requested customization selections verified.');
+  notifyActivity(onActivity, {
+    stage: 'product_customization', activityId: 'customization_selections_verified',
+    activityStatus: 'completed', message: 'Requested customization selections verified.'
+  });
 
   console.log('\nCustomization page text omitted from diagnostics.');
 
@@ -1268,7 +1313,7 @@ console.log(
 // ACCOUNT HOLDER CONTACT HANDLING
 // ============================================================
 
-async function fillAccountHolderContact(checkoutFrame, input, report) {
+async function fillAccountHolderContact(checkoutFrame, input, report, onActivity) {
   console.log('\n========================================');
   console.log('ACCOUNT HOLDER CONTACT DETAILS');
   console.log('========================================');
@@ -1324,6 +1369,10 @@ async function fillAccountHolderContact(checkoutFrame, input, report) {
   }));
 
   console.log('[MATCHED] Account Holder phone field filled.');
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'contact_phone_verified',
+    activityStatus: 'completed', message: 'Contact phone filled and verified.'
+  });
 
   // Fill email.
   await fillFieldWithDelay(emailField, contact.email.trim(), 'Account Holder Validation', 'Email Address');
@@ -1345,6 +1394,10 @@ async function fillAccountHolderContact(checkoutFrame, input, report) {
   }));
 
   console.log('[MATCHED] Account Holder email field filled.');
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'contact_email_verified',
+    activityStatus: 'completed', message: 'Email address filled and verified.'
+  });
 }
 
 // ============================================================
@@ -1354,7 +1407,8 @@ async function fillAccountHolderContact(checkoutFrame, input, report) {
 async function applyCurrentProviderCustomerAnswer(
   checkoutFrame,
   input,
-  report
+  report,
+  onActivity
 ) {
   console.log('\nChecking current ProviderXX customer answer...');
 
@@ -1424,6 +1478,10 @@ async function applyCurrentProviderCustomerAnswer(
   console.log(
     `[MATCHED] Current ProviderXX customer: ${expectedLabel}`
   );
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'current_provider_answer_verified',
+    activityStatus: 'completed', message: 'Current provider customer answer selected and verified.'
+  });
 }
 
 // ============================================================
@@ -1431,7 +1489,7 @@ async function applyCurrentProviderCustomerAnswer(
 // ============================================================
 
 
-async function inspectAccountHolderPage(page, input) {
+async function inspectAccountHolderPage(page, input, onActivity) {
   console.log('\n========================================');
   console.log('ACCOUNT HOLDER QUALIFICATION');
   console.log('========================================');
@@ -1512,12 +1570,17 @@ async function inspectAccountHolderPage(page, input) {
   console.log(
     `[VERIFIED] Account Holder verification: ${expectedVerification}`
   );
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'account_holder_answer_verified',
+    activityStatus: 'completed', message: 'Account holder verification answer selected and verified.'
+  });
 
     if (accountHolder.isAccountHolder === true) {
     await fillAccountHolderContact(
       checkoutFrame,
       input,
-      report
+      report,
+      onActivity
     );
   } else {
     console.log(
@@ -1532,7 +1595,8 @@ async function inspectAccountHolderPage(page, input) {
   await applyCurrentProviderCustomerAnswer(
     checkoutFrame,
     input,
-    report
+    report,
+    onActivity
   );
 
   // ----------------------------------------------------------
@@ -1594,6 +1658,10 @@ async function inspectAccountHolderPage(page, input) {
     console.log(
       `[${verified ? 'VERIFIED' : 'FAILED'}] ${selection.field}: ${expectedLabel}`
     );
+    if (verified) notifyActivity(onActivity, {
+      stage: 'account_holder_qualification', activityId: `${selection.field}_verified`,
+      activityStatus: 'completed', message: `${selection.field} preference selected and verified.`
+    });
   }
 
   // ----------------------------------------------------------
@@ -1654,6 +1722,12 @@ async function inspectAccountHolderPage(page, input) {
 
   console.log('\nAutomatic Payments options:');
   console.log(JSON.stringify(autopayOptions, null, 2));
+  if (autopayMatches || autopayDisabledExpected) notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'automatic_payments_verified',
+    activityStatus: 'completed', message: autopayMatches
+      ? 'Automatic payments preference verified.'
+      : 'Automatic payments preference is controlled by a disabled portal option.'
+  });
   // ----------------------------------------------------------
 
   // ----------------------------------------------------------
@@ -1808,6 +1882,10 @@ console.log(
   '[VERIFIED] All required Account Holder Read checkboxes:',
   verifiedDisclosures
 );
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'account_holder_disclosures_verified',
+    activityStatus: 'completed', message: 'Required account holder disclosure acknowledgements verified.'
+  });
 
   // ----------------------------------------------------------
   // 8. Consolidated report.
@@ -1928,7 +2006,7 @@ async function waitForAndClickAddToExistingAccount(page, timeoutMs, phase) {
 // ADVANCE FROM ACCOUNT HOLDER TO INSTALLATION & PAYMENT
 // ============================================================
 
-async function advanceAccountHolderToInstallation(page, report, input) {
+async function advanceAccountHolderToInstallation(page, report, input, onActivity) {
   const counts = report?.counts;
 
   // Do not advance if any Account Holder check failed.
@@ -1969,6 +2047,10 @@ async function advanceAccountHolderToInstallation(page, report, input) {
   console.log(
     '\n[VERIFIED] All 10 Account Holder checks passed.'
   );
+  notifyActivity(onActivity, {
+    stage: 'account_holder_qualification', activityId: 'account_holder_forward_ready',
+    activityStatus: 'completed', message: 'Account holder validation passed all required checks.'
+  });
 
   // Scenario 3 only: allow the portal's existing-account lookup to finish
   // and inspect real interactive controls, including input[value] buttons.
@@ -1997,6 +2079,10 @@ await forwardButton.click({
 });
 
 console.log('[ACTION] Forward click completed.');
+notifyActivity(onActivity, {
+  stage: 'account_holder_qualification', activityId: 'account_holder_forward_clicked',
+  activityStatus: 'completed', message: 'Account Holder Forward clicked.'
+});
 
 // Some portal builds show the existing-account action only after Forward.
 // Scenario 3 gets a second bounded check before the installation transition.
@@ -2096,6 +2182,10 @@ if (input.accountHolder?.isExistingProviderCustomer === true) {
 console.log(
   '[COMPLETED] Installation and Payment page reached.'
 );
+notifyActivity(onActivity, {
+  stage: 'installation_payment', activityId: 'installation_payment_page_reached',
+  activityStatus: 'completed', message: 'Installation and Payment page reached.'
+});
 
 
   console.log(
@@ -2161,7 +2251,7 @@ function termMatches(text, term) {
   return String(text).toLowerCase().includes(normalized);
 }
 
-async function selectInstallationOption(checkoutFrame, installationType) {
+async function selectInstallationOption(checkoutFrame, installationType, onActivity) {
   const options = checkoutFrame.locator('input[type="radio"][name="itype"]');
   const count = await options.count();
   if (!count) {
@@ -2181,6 +2271,10 @@ async function selectInstallationOption(checkoutFrame, installationType) {
   if (!(await option.isEnabled())) throw new Error('Requested installation option is disabled.');
   if (!(await option.isChecked())) await option.check();
   if (!(await option.isChecked())) throw new Error(`Installation selection failed: ${installationType}`);
+  notifyActivity(onActivity, {
+    stage: 'installation_payment', activityId: 'installation_type_selected',
+    activityStatus: 'completed', message: `Installation type selected: ${installationType === 'professional_installation' ? 'professional installation' : 'standard shipping'}.`
+  });
   if (installationType === 'standard_shipping') return 'STANDARD SHIPPING - (Free)';
   return match.options[match.index].labels.find(label => /PRO_INSTALL/i.test(label)) || expectedLabel;
 }
@@ -2420,7 +2514,7 @@ function normalizedDateDigits(value) {
   return String(value || '').replace(/\D/g, '');
 }
 
-async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
+async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit, onActivity) {
   const ezEnroll = input.accountHolder?.ezEnroll;
 
   if (ezEnroll === true) {
@@ -2431,6 +2525,10 @@ async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
     if (!(await installationOptions.count())) {
       throw new Error('EZ-Enroll transition did not reach the installation choices.');
     }
+    notifyActivity(onActivity, {
+      stage: 'installation_payment', activityId: 'ez_enroll_status_received',
+      activityStatus: 'completed', message: 'EZ-Enroll qualification status received.'
+    });
     return {
       performed: false,
       approved: null,
@@ -2475,6 +2573,10 @@ async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
       console.log(
         '[VERIFIED] Existing ProviderXX account flow does not present a credit form; installation choices are available.'
       );
+      notifyActivity(onActivity, {
+        stage: 'installation_payment', activityId: 'credit_check_not_required',
+        activityStatus: 'completed', message: 'Existing account flow did not require a credit form.'
+      });
 
       return {
         performed: false,
@@ -2508,6 +2610,10 @@ async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
       throw createFieldActionError('Demo Credit Check, Installation and Payment', 'Date of Birth', 'The entered Date of Birth could not be verified.');
     }
     creditCheckStage = 'dob_value_verified';
+    notifyActivity(onActivity, {
+      stage: 'installation_payment', activityId: 'identity_fields_populated',
+      activityStatus: 'completed', message: 'Required identity fields populated and verified.'
+    });
 
     const runCreditButton = checkoutFrame.locator('input.cbtn[value="Run Credit Check"]');
     if (await runCreditButton.count() !== 1) throw new Error('Expected exactly one simulator Run Credit Check button.');
@@ -2519,6 +2625,10 @@ async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
     await fillFieldWithDelay(ssnField, sensitiveData.identity.ssn, 'Demo Credit Check, Installation and Payment', 'SSN');
     await fillFieldWithDelay(dobField, sensitiveData.identity.dob, 'Demo Credit Check, Installation and Payment', 'Date of Birth');
     creditCheckStage = 'credit_button_click_started';
+    notifyActivity(onActivity, {
+      stage: 'installation_payment', activityId: 'credit_check_started',
+      activityStatus: 'started', message: 'Credit check started.'
+    });
     await runCreditButton.click();
     creditCheckStage = 'credit_button_click_completed';
     if (afterCredit) await afterCredit(runCreditButton);
@@ -2535,6 +2645,10 @@ async function runSimulatorCreditCheck(checkoutFrame, input, afterCredit) {
         ? 'DECLINED'
         : 'UNRECOGNIZED_RESULT';
     console.log('[VERIFIED] Simulator credit-check result:', safeStatus);
+    notifyActivity(onActivity, {
+      stage: 'installation_payment', activityId: 'credit_check_result_received',
+      activityStatus: 'completed', message: `Credit check result received: ${safeStatus}.`
+    });
     if (!approved) {
       const error = new Error('Simulator credit check did not return an approval; automation stopped.');
       error.creditCheckResult = { performed: true, simulated: true, approved: false, status: safeStatus, dataSource: 'jwe-client-encrypted-input' };
@@ -3469,6 +3583,9 @@ async function fillPaymentField(checkoutFrame, selector, value, label) {
 }
 
 async function completeDemoCheckout(page, input, options = {}) {
+  const reportActivity = (activityId, message, activityStatus = 'completed') => notifyActivity(options.onActivity, {
+    stage: 'installation_payment', activityId, activityStatus, message
+  });
   const checkoutFrame = await getCheckoutFrame(page);
   const result = {
     creditCheck: { performed: false, approved: false, dataSource: 'synthetic-demo-values' },
@@ -3489,7 +3606,7 @@ async function completeDemoCheckout(page, input, options = {}) {
     console.log('\n========================================');
     console.log('DEMO CREDIT CHECK');
     console.log('========================================');
-    result.creditCheck = await runSimulatorCreditCheck(checkoutFrame, input, options.exercise && (button => options.exercise('credit', page, button)));
+    result.creditCheck = await runSimulatorCreditCheck(checkoutFrame, input, options.exercise && (button => options.exercise('credit', page, button)), options.onActivity);
   }
 
   console.log('\n========================================');
@@ -3499,7 +3616,8 @@ async function completeDemoCheckout(page, input, options = {}) {
 
 const selectedInstallation = await selectInstallationOption(
   checkoutFrame,
-  input.installation.type
+  input.installation.type,
+  options.onActivity
 );
 
 console.log(
@@ -3615,6 +3733,7 @@ if (input.installation.type === 'professional_installation') {
   console.log('[ACTION] Clicking Confirm Installation...');
 
   await confirmInstallationButton.click();
+  reportActivity('installation_confirmation_clicked', 'Confirm Installation action clicked; outcome is not assumed.');
 
   // Record the click, but do not assume installation was confirmed.
 result.installation.confirmationClicked = true;
@@ -3881,6 +4000,8 @@ result.orderConfirmationVerification = {
 };
     result.orderSummaryVerification = { ...summaryVerification, finalOrderSubmitted: false, placeOrderClicked: placeOrderResult.clicked === true };
     result.orderSummaryReached = true;
+    reportActivity('order_summary_verified', 'Order Summary content verified.');
+    reportActivity('final_submission_status_determined', `Final order submission status: ${result.finalOrderSubmitted === true ? 'submitted' : 'not submitted'}.`);
     result.finalOrderSubmitted = false;
     result.installation.confirmed = false;
     result.payment = {
@@ -3959,6 +4080,7 @@ result.orderConfirmationVerification = {
   }
 
   console.log('[VERIFIED] Payment sufficient-funds Read checkbox checked.');
+  reportActivity('payment_disclosure_acknowledged', 'Payment disclosure acknowledgement checked.');
 
   // 2. Select the option by its visible label rather than assuming the
   // simulator's internal radio-group name.
@@ -3984,6 +4106,7 @@ result.orderConfirmationVerification = {
   }
 
   console.log('[VERIFIED] Add a new credit card selected.');
+  reportActivity('payment_method_selected', 'New card payment method selected.');
 
   // 3. Enable the secure fields.
   const editSecureFields = checkoutFrame.getByRole(
@@ -3999,6 +4122,7 @@ result.orderConfirmationVerification = {
   await editSecureFields.click();
 
   console.log('[ACTION] Edit Secure Fields clicked.');
+  reportActivity('secure_payment_fields_opened', 'Secure payment fields opened.');
 
 // 4. Get the encrypted runtime payment input.
 // Card network selection now comes from the terminal, not scenario JSON.
@@ -4053,6 +4177,7 @@ if (
 }
 
 console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
+reportActivity('card_type_verified', 'Card type selected and verified.');
   if (!payment) throw new Error('EZ-Enroll payment details are missing from the encrypted input.');
 
   const cardNumberField = checkoutFrame.getByLabel(/^Card Number:?$/i);
@@ -4078,6 +4203,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   if (populatedPaymentFieldCount !== 5 && !(options.exercise && sensitiveData.testCaseId === 'K16' && populatedPaymentFieldCount === 4)) {
     throw new Error('One or more required simulator payment fields remain empty.');
   }
+  reportActivity('payment_fields_populated', 'Required payment fields populated and verified.');
 
   // The billing-address choice is non-sensitive scenario data.
   const billingRadios = checkoutFrame.locator('input[type="radio"][name="billing"]');
@@ -4160,6 +4286,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
     throw new Error('Final authorization Read checkbox could not be verified after checking it.');
   }
   console.log('[VERIFIED] Final authorization Read checkbox checked.');
+  reportActivity('final_authorization_acknowledged', 'Final authorization acknowledgement checked.');
 
   if (input.execution?.submitDemoOrder !== true || process.env.ALLOW_DEMO_ORDER_SUBMISSION !== 'true') {
     throw new Error('Final Submit Order is locked unless the scenario and local demo-only environment flag both opt in.');
@@ -4175,6 +4302,7 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   // Click once, then wait for the checkout iframe to reach the destination route.
   await submitOrder.click({ noWaitAfter: true });
   console.log('[ACTION] Submit Order clicked in the explicitly enabled demo scenario.');
+  reportActivity('demo_submission_action_dispatched', 'Guarded demo submission action dispatched; final submission is not assumed.');
 
   let summaryFrame = null;
   const summaryDeadline = Date.now() + 105000;
@@ -4211,6 +4339,8 @@ console.log(`[VERIFIED] Card type selected: ${requestedCardType}.`);
   }
 
   result.orderSummaryReached = true;
+  reportActivity('order_summary_verified', 'Order Summary content verified.');
+  reportActivity('final_submission_status_determined', `Final order submission status: ${result.finalOrderSubmitted === true ? 'submitted' : 'not submitted'}.`);
   result.orderSummaryVerification = {
     ...summaryVerification,
     finalOrderSubmitted: false,
@@ -4304,6 +4434,26 @@ plan: {
 
   let activeExecutionStep = null;
 
+  const activitySensitiveValues = [
+    ...Object.values(input.customer || {}),
+    process.env.PORTAL_USERNAME,
+    process.env.PORTAL_PASSWORD,
+    input.accountHolder?.contact?.phone,
+    input.accountHolder?.contact?.email,
+    ...Object.values(input.sensitiveData?.identity || {}),
+    ...Object.values(input.sensitiveData?.payment || {})
+  ].filter(value => typeof value === 'string' && value.length >= 2);
+  const reportActivity = activity => {
+    try {
+      if (typeof options.onActivity !== 'function') return;
+      const message = sanitizePortalMessages([activity.message], activitySensitiveValues)[0];
+      if (!message) return;
+      notifyActivity(options.onActivity, { ...activity, message });
+    } catch {
+      // Activity formatting and delivery are optional and cannot stop automation.
+    }
+  };
+
   function startExecutionStep(name) {
     const now = Date.now();
 
@@ -4313,6 +4463,13 @@ plan: {
       activeExecutionStep.record.durationMs =
         now - activeExecutionStep.startedAt;
       notifyProgress(options.onProgress, activeExecutionStep.record.name);
+      const previousActivity = EXECUTION_ACTIVITIES.get(activeExecutionStep.record.name);
+      if (previousActivity?.message) reportActivity({
+        stage: previousActivity.stage,
+        activityId: previousActivity.activityId,
+        activityStatus: 'completed',
+        message: previousActivity.message
+      });
     }
 
     const record = {
@@ -4329,6 +4486,13 @@ plan: {
       record,
       startedAt: now
     };
+    const activity = EXECUTION_ACTIVITIES.get(name);
+    if (activity?.startedMessage) reportActivity({
+      stage: activity.stage,
+      activityId: activity.activityId,
+      activityStatus: 'started',
+      message: activity.startedMessage
+    });
   }
 
   function finishExecutionStep(status) {
@@ -4340,6 +4504,19 @@ plan: {
     activeExecutionStep.record.finishedAt = new Date(now).toISOString();
     activeExecutionStep.record.durationMs =
       now - activeExecutionStep.startedAt;
+    const activity = EXECUTION_ACTIVITIES.get(activeExecutionStep.record.name);
+    if (activity) {
+      const activityStatus = status === 'failed' ? 'failed' : 'completed';
+      const message = status === 'failed'
+        ? 'Automation step did not complete.'
+        : activity.message;
+      if (message) reportActivity({
+        stage: activity.stage,
+        activityId: activity.activityId,
+        activityStatus,
+        message
+      });
+    }
     if (status === 'completed') notifyProgress(options.onProgress, activeExecutionStep.record.name);
 
     activeExecutionStep = null;
@@ -4381,9 +4558,13 @@ plan: {
       initialDelayMs: 1000,
       maxDelayMs: 4000
     });
+    reportActivity({
+      stage: 'portal_login', activityId: 'portal_loaded',
+      activityStatus: 'completed', message: 'Portal loaded.'
+    });
 
         console.log('Starting authentication...');
-    await login(page, cfg);
+    await login(page, cfg, { onActivity: reportActivity });
 
     finishExecutionStep('completed');
 
@@ -4394,7 +4575,7 @@ console.log('\n--- BASIC INFORMATION ---');
     await inspectBasicInformation(page);
 
     console.log('Filling Basic Information from input.customer...');
-    await fillBasicInformation(page, input.customer);
+    await fillBasicInformation(page, input.customer, { onActivity: reportActivity });
     const basicInfoForward = page.locator('#basicInfoForward');
 
     await basicInfoForward.waitFor({
@@ -4433,6 +4614,10 @@ console.log('\n--- BASIC INFORMATION ---');
       state: 'visible',
       timeout: 15000
     });
+    reportActivity({
+      stage: 'address_validation', activityId: 'address_confirmation_completed',
+      activityStatus: 'completed', message: 'Service address confirmation completed.'
+    });
 
     // STEP 3: QUALIFICATION.
     startExecutionStep('Customer Qualification');
@@ -4465,6 +4650,10 @@ console.log('\n--- BASIC INFORMATION ---');
         'Customer qualification selection could not be verified.'
       );
     }
+    reportActivity({
+      stage: 'customer_qualification', activityId: 'customer_type_verified',
+      activityStatus: 'completed', message: 'New or transfer customer type selected and verified.'
+    });
 
     console.log(
       'Customer type selected:',
@@ -4493,6 +4682,10 @@ console.log('\n--- BASIC INFORMATION ---');
     ).waitFor({
       state: 'visible',
       timeout: 15000
+    });
+    reportActivity({
+      stage: 'customer_qualification', activityId: 'qualification_completed',
+      activityStatus: 'completed', message: 'Customer qualification completed.'
     });
 
     // STEP 4: RECOMMENDATIONS.
@@ -4535,6 +4728,10 @@ console.log('\n--- BASIC INFORMATION ---');
       page,
       input.plan
     );
+    reportActivity({
+      stage: 'plan_selection', activityId: 'matching_plan_found',
+      activityStatus: 'completed', message: 'A matching provider and plan were found.'
+    });
 
     console.log('\nSelected plan candidate:');
     console.log(JSON.stringify(matchingPlan, null, 2));
@@ -4647,6 +4844,18 @@ console.log('\n--- BASIC INFORMATION ---');
     console.log('Plan term verified.');
     console.log('Monthly price verified.');
     console.log('Installation price verified.');
+    const safePlanSummary = [
+      `Provider ${selectedPlanData.providerName}`,
+      String(selectedPlanData.productname || '').trim(),
+      `${input.plan.speed}`,
+      `term ${input.plan.term}`,
+      `$${Number(input.plan.monthlyPrice).toFixed(2)}/month`,
+      `$${Number(input.plan.installationPrice).toFixed(2)} installation`
+    ].filter(Boolean).join(' · ');
+    reportActivity({
+      stage: 'plan_selection', activityId: 'requested_plan_verified',
+      activityStatus: 'completed', message: `Requested plan verified: ${safePlanSummary}.`
+    });
 
     // STEP 10: ADD TO ORDER.
     startExecutionStep('Add Plan to Order');
@@ -4732,22 +4941,29 @@ console.log('\n--- BASIC INFORMATION ---');
 
     // STEP 16: APPLY INPUT-BASED CUSTOMIZATION.
     startExecutionStep('Apply Customizations');
-    await completeProviderCustomizations(page, input);
+    await completeProviderCustomizations(page, input, reportActivity);
 
 
     // STEP 17: ACCOUNT HOLDER CONTACT + VALIDATION.
     startExecutionStep('Account Holder Validation');
     accountHolderReport = await inspectAccountHolderPage(
       page,
-      input
+      input,
+      reportActivity
     );
+    reportActivity({
+      stage: 'account_holder_qualification', activityId: 'account_holder_validation_completed',
+      activityStatus: 'completed',
+      message: `Account holder validation completed: ${accountHolderReport.counts.MATCHED} matched, ${accountHolderReport.counts.UNRESOLVED} unresolved, ${accountHolderReport.counts.MISMATCH} mismatched.`
+    });
     // STEP 17A: AUTOMATIC FORWARD AFTER VALIDATION.
     startExecutionStep('Account Holder Forward');
    accountHolderForwardReport =
   await advanceAccountHolderToInstallation(
     page,
     accountHolderReport,
-    input
+    input,
+    reportActivity
   );
 
 executionReport.accountHolderValidation = {
@@ -4885,6 +5101,7 @@ console.log(
   if (error && (typeof error === 'object' || typeof error === 'function')) {
     error.failureDetails = executionReport.error.failure?.fieldFailure || null;
     error.portalMessages = executionReport.error.portalMessages || [];
+    error.failureMessage = executionReport.error.failureMessage || null;
     error.failureStep = executionReport.error.failure?.step || null;
     error.failureType = executionReport.error.failure?.type || 'automation';
   }

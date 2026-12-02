@@ -15,6 +15,9 @@ let baseUrl;
 let capturedInput;
 let testApp;
 let failAsyncAutomation = false;
+let emitAsyncActivity = false;
+let asyncFailureProgress = 9;
+let asyncFailureContext = null;
 const token = 'jwe-test-api-token';
 const pair = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -45,7 +48,7 @@ async function postScenario(payload) {
   });
 }
 
-async function postJob(payload) {
+async function postJob(payload, order = sampleOrder) {
   const jwe = encryptJwe(payload, keys.publicKey, keys.kid);
   return fetch(`${baseUrl}/api/jobs`, {
     method: 'POST',
@@ -53,7 +56,7 @@ async function postJob(payload) {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ order: sampleOrder, sensitiveJwe: jwe })
+    body: JSON.stringify({ order, sensitiveJwe: jwe })
   });
 }
 
@@ -76,14 +79,28 @@ test.describe('JWE scenario API', () => {
               : undefined
           }
         };
+        if (emitAsyncActivity && options?.onActivity) {
+          emitAsyncActivity = false;
+          options.onActivity({
+            stage: 'basic_information', activityId: 'customer_name_filled',
+            activityStatus: 'completed', message: 'Customer name filled.', ssn: '123456789'
+          });
+        }
         if (options?.onProgress) {
           const steps = ['Portal Login', 'Basic Information', 'Address Validation', 'Customer Qualification', 'Recommendations', 'Plan Selection', 'Checkout Inspection', 'Apply Customizations', 'Account Holder Forward', 'Demo Credit Check, Installation and Payment'];
-          for (const step of steps.slice(0, failAsyncAutomation ? 9 : 10)) options.onProgress(step);
+          for (const step of steps.slice(0, failAsyncAutomation ? asyncFailureProgress : 10)) options.onProgress(step);
         }
         if (failAsyncAutomation && options?.onProgress) {
           failAsyncAutomation = false;
           const failure = new Error('simulator failure');
-          failure.failureStep = 'Demo Credit Check, Installation and Payment';
+          failure.failureStep = asyncFailureContext?.step || 'Demo Credit Check, Installation and Payment';
+          if (asyncFailureContext) Object.assign(failure, {
+            failureType: asyncFailureContext.category,
+            failureMessage: asyncFailureContext.message,
+            portalMessages: [asyncFailureContext.message]
+          });
+          asyncFailureContext = null;
+          asyncFailureProgress = 9;
           throw failure;
         }
         return { status: 'completed', summary: {}, steps: [], safetyCheckpoint: {} };
@@ -171,6 +188,45 @@ test.describe('JWE scenario API', () => {
     const events = testApp.locals.jobEvents.replay(accepted.jobId);
     expect(events.at(-1)).toMatchObject({ event: 'job.failed', stage: 'installation_payment', failureCode: 'SIMULATOR_FAILED', progress: 90 });
     expect(JSON.stringify(events)).not.toContain('simulator failure');
+  });
+
+  test('streams safe activity without advancing milestone progress', async () => {
+    emitAsyncActivity = true;
+    const response = await postJob(identityPayload());
+    const accepted = await response.json();
+    expect(response.status).toBe(202);
+    await expect.poll(() => testApp.locals.jobManager.get(accepted.jobId)?.status).toBe('completed');
+    const events = testApp.locals.jobEvents.replay(accepted.jobId);
+    const activity = events.find(event => event.event === 'job.activity');
+    expect(activity).toMatchObject({
+      stage: 'basic_information', activityId: 'customer_name_filled',
+      activityStatus: 'completed', completedSteps: 0, totalSteps: 10, progress: 0
+    });
+    expect(activity).not.toHaveProperty('ssn');
+    expect(events.filter(event => event.event === 'job.progress')).toHaveLength(10);
+    expect(events.map(event => event.sequence)).toEqual(events.map((_, index) => index + 1));
+  });
+
+  test('forwards the captured sanitized failure detail and preserves the last completed milestone', async () => {
+    const reason = "This customer has a past-due balance of $245.67 with ProviderXX. The order can't continue until the balance is paid.";
+    failAsyncAutomation = true;
+    asyncFailureProgress = 8;
+    asyncFailureContext = { category: 'credit_check', step: 'Account Holder Forward', message: reason };
+    const response = await postJob(identityPayload(), {
+      ...sampleOrder,
+      customer: { ...sampleOrder.customer, lastName: 'Pastdue' }
+    });
+    const accepted = await response.json();
+    expect(response.status).toBe(202);
+    await expect.poll(() => testApp.locals.jobManager.get(accepted.jobId)?.status).toBe('failed');
+    const events = testApp.locals.jobEvents.replay(accepted.jobId);
+    expect(events.at(-1)).toMatchObject({
+      event: 'job.failed', stage: 'account_holder_qualification',
+      failedStage: 'account_holder_qualification', failedStep: 'Account Holder Forward',
+      failureCategory: 'credit_check', failureCode: 'CREDIT_CHECK_FAILED',
+      step: 8, progress: 80, lastCompletedStage: 'product_customization', message: reason
+    });
+    expect(JSON.stringify(events)).not.toMatch(/123456789|01\/02\/1990|jwe-test-api-token|subscriptionTicket/i);
   });
 
   test('rejects invalid decrypted identity with a safe failure code and writes a report', async () => {

@@ -2,64 +2,643 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AllConnect Job Progress</title>
+<title>AllConnect Automation</title>
 <style>
-  body { font: 16px system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #18212b; }
-  label { display: block; margin: 1rem 0 .3rem; }
-  input { box-sizing: border-box; width: 100%; padding: .65rem; }
-  button { margin: 1rem .5rem 1rem 0; padding: .6rem 1rem; }
-  progress { width: 100%; height: 1.4rem; }
-  #events { max-height: 24rem; overflow: auto; padding: 0; list-style: none; }
-  #events li { padding: .55rem; border-bottom: 1px solid #ddd; }
+  :root { color-scheme: light; font: 16px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #182536; background: #f4f7fb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  button, input, select { font: inherit; }
+  .app-shell { max-width: 1040px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  .page-header { margin-bottom: 1.5rem; }
+  .eyebrow { margin: 0 0 .35rem; color: #52657d; font-size: .78rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  h1 { margin: 0; font-size: clamp(1.8rem, 4vw, 2.35rem); letter-spacing: -.035em; }
+  h2 { margin: 0 0 1rem; font-size: 1.15rem; }
+  .panel { border: 1px solid #dce4ee; border-radius: 14px; background: #fff; box-shadow: 0 3px 12px #1e35500a; }
+  .setup-panel { padding: 1.25rem; margin-bottom: 1rem; }
+  label { display: block; margin: .9rem 0 .35rem; color: #35475d; font-size: .9rem; font-weight: 600; }
+  input, select { width: 100%; padding: .7rem .8rem; border: 1px solid #cbd6e3; border-radius: 8px; background: #fff; color: #182536; }
+  input:focus, select:focus, button:focus-visible, summary:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  button { margin: 1rem .5rem 0 0; padding: .65rem 1rem; border: 1px solid #cbd6e3; border-radius: 8px; background: #fff; color: #26384d; font-weight: 650; cursor: pointer; }
+  button.primary { border-color: #1d65c1; background: #1d65c1; color: white; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  #sensitiveFields { margin-top: .4rem; }
+  .monitor-panel { padding: clamp(1rem, 3vw, 1.6rem); }
+  .overview { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(300px, 2fr); gap: 1rem 2rem; align-items: center; }
+  .status-block, .progress-block { min-width: 0; }
+  .status-line { display: flex; align-items: center; gap: .55rem; }
+  .status-dot { width: .65rem; height: .65rem; flex: 0 0 auto; border-radius: 50%; background: #8795a6; }
+  #result { font-size: 1rem; }
+  #result[data-state="running"] { color: #175da8; }
+  #result[data-state="completed"] { color: #177245; }
+  #result[data-state="failed"] { color: #b4232e; }
+  #result[data-state="running"] + .status-dot { background: #2475d0; }
+  #result[data-state="completed"] + .status-dot { background: #258958; }
+  #result[data-state="failed"] + .status-dot { background: #c93442; }
+  #result[data-state="pending"] + .status-dot { background: #c68b2b; }
+  .progress-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: .4rem; }
+  #percentage { color: #172c44; font-size: clamp(2rem, 6vw, 3rem); line-height: 1; letter-spacing: -.05em; }
+  progress { display: block; width: 100%; height: .75rem; overflow: hidden; border: 0; border-radius: 999px; background: #e7edf5; }
+  progress::-webkit-progress-bar { border-radius: 999px; background: #e7edf5; }
+  progress::-webkit-progress-value { border-radius: 999px; background: #2878d0; }
+  progress::-moz-progress-bar { border-radius: 999px; background: #2878d0; }
+  #monitor[data-state="completed"] progress::-webkit-progress-value { background: #24945f; }
+  #monitor[data-state="completed"] progress::-moz-progress-bar { background: #24945f; }
+  #monitor[data-state="failed"] progress::-webkit-progress-value { background: #cf3f4b; }
+  #monitor[data-state="failed"] progress::-moz-progress-bar { background: #cf3f4b; }
+  .overview-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; margin-top: 1.4rem; padding-top: 1rem; border-top: 1px solid #e8edf3; }
+  .meta-item { min-width: 0; }
+  .meta-label { display: block; color: #65758a; font-size: .76rem; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; }
+  .meta-value { display: block; overflow-wrap: anywhere; font-weight: 650; }
+  #connection[data-state="connected"] { color: #177245; }
+  #connection[data-state="connecting"], #connection[data-state="reconnecting"] { color: #9a5b00; }
+  #connection[data-state="closed"], #connection[data-state="disconnected"], #connection[data-state="connection error"] { color: #64748b; }
+  #failure { margin: .75rem 0 0; color: #b4232e; }
+  #failureDetails { margin-top: 1rem; padding: 1rem 1.1rem; border: 1px solid #f1b7bb; border-left: 4px solid #c93442; border-radius: 10px; background: #fff7f7; }
+  #failureDetails h2 { color: #a51f2b; }
+  #failureDetails p { margin: .35rem 0; }
+  .completion-details { margin-top: 1rem; padding: .9rem 1rem; border: 1px solid #b9dfc9; border-left: 4px solid #258958; border-radius: 10px; background: #f4fbf6; color: #205c3b; }
+  .completion-details p { margin: .25rem 0; }
+  .timeline-section { margin-top: 1.75rem; }
+  #milestones { position: relative; }
+  #milestones::before { position: absolute; top: 1.45rem; bottom: 1.45rem; left: 1rem; width: 1px; background: #dce4ee; content: ""; }
+  #milestones details { position: relative; border-bottom: 1px solid #e8edf3; }
+  #milestones summary { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto 1.25rem; gap: .75rem; align-items: center; min-height: 4.2rem; padding: .65rem .25rem; cursor: pointer; list-style: none; }
+  #milestones summary::-webkit-details-marker { display: none; }
+  .milestone-icon { z-index: 1; display: grid; width: 2rem; height: 2rem; place-items: center; border: 2px solid #a9b5c4; border-radius: 50%; background: #fff; color: #738196; font-size: .82rem; font-weight: 750; }
+  .milestone-icon::before { content: "\25CB"; }
+  .milestone-state[data-status="in_progress"] .milestone-icon::before { content: "\2022"; }
+  .milestone-state[data-status="completed"] .milestone-icon::before { content: "\2713"; }
+  .milestone-state[data-status="failed"] .milestone-icon::before { content: "\00D7"; }
+  .milestone-copy { min-width: 0; }
+  .milestone-title { display: block; font-weight: 680; }
+  .milestone-status { display: block; color: #758398; font-size: .8rem; }
+  .milestone-state[data-status="in_progress"] .milestone-icon { border-color: #2878d0; color: #2878d0; animation: pulse 1.25s ease-in-out infinite; }
+  .milestone-state[data-status="in_progress"] .milestone-status { color: #1b65b1; }
+  .milestone-state[data-status="completed"] .milestone-icon { border-color: #258958; background: #258958; color: #fff; }
+  .milestone-state[data-status="completed"] .milestone-status { color: #177245; }
+  .milestone-state[data-status="failed"] .milestone-icon { border-color: #c93442; background: #c93442; color: #fff; }
+  .milestone-state[data-status="failed"] .milestone-status { color: #b4232e; }
+  .chevron { width: .55rem; height: .55rem; border-right: 2px solid #748398; border-bottom: 2px solid #748398; transform: rotate(45deg) translateY(-2px); transition: transform .15s ease; }
+  details[open] .chevron { transform: rotate(225deg) translate(-2px, -1px); }
+  .milestone-activities { margin: 0 0 1rem 2.8rem; padding: 0; list-style: none; }
+  .milestone-activities li { display: flex; gap: .55rem; align-items: flex-start; padding: .27rem 0; color: #43536a; font-size: .9rem; }
+  .activity-icon { width: 1rem; flex: 0 0 1rem; color: #728197; font-weight: 750; text-align: center; }
+  .activity-icon::before { content: "\00B7"; }
+  .activity-completed .activity-icon::before { content: "\2713"; }
+  .activity-started .activity-icon::before { content: "\2022"; }
+  .activity-failed .activity-icon::before { content: "\00D7"; }
+  .activity-completed .activity-icon { color: #21834f; }
+  .activity-started .activity-icon { color: #2475d0; animation: pulse 1.25s ease-in-out infinite; }
+  .activity-failed .activity-icon { color: #c93442; }
+  .activity-info .activity-icon { color: #728197; }
+  .history { margin-top: 1.5rem; border-top: 1px solid #e5ebf2; padding-top: 1rem; }
+  .history summary { color: #4e6077; cursor: pointer; font-weight: 650; }
+  #events { max-height: 18rem; overflow: auto; margin: .75rem 0 0; padding: 0; list-style: none; }
+  #events li { padding: .5rem 0; border-bottom: 1px solid #edf1f6; color: #53647a; font-size: .85rem; overflow-wrap: anywhere; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 4px #2878d022; } }
+  @media (max-width: 620px) {
+    .app-shell { padding: 1.25rem .9rem 2.5rem; }
+    .overview { grid-template-columns: 1fr; gap: 1rem; }
+    .overview-meta { grid-template-columns: 1fr 1fr; }
+    #milestones summary { grid-template-columns: 2rem minmax(0, 1fr) 1rem; gap: .55rem; }
+    .milestone-status { grid-column: 2; }
+    .chevron { grid-column: 3; grid-row: 1; }
+  }
 </style>
-<h1>AllConnect job progress</h1>
-<p>Paste the job ID and subscription ticket returned by <code>POST /api/jobs</code>.</p>
-<label for="api">API base URL</label><input id="api" value="http://localhost:3000" autocomplete="url">
-<label for="job">Job ID</label><input id="job" autocomplete="off">
-<label for="ticket">Job subscription ticket</label><input id="ticket" type="password" autocomplete="off">
-<button id="connect">Connect / reconnect</button><button id="disconnect">Disconnect</button>
-<p>Connection: <strong id="status">disconnected</strong></p>
-<progress id="progress" max="100" value="0"></progress>
-<ul id="events" aria-live="polite"></ul>
+<main class="app-shell">
+<header class="page-header">
+  <p class="eyebrow">Order automation monitoring</p>
+  <h1>AllConnect Automation</h1>
+</header>
+<section class="panel setup-panel" aria-labelledby="setupHeading">
+<h2 id="setupHeading">Start an automation</h2>
+<label for="scenario">Scenario</label>
+<select id="scenario">
+  <option value="scenario-01-new-customer.json">1. New Customer</option>
+  <option value="scenario-02-transfer-customer.json">2. Transfer Customer</option>
+  <option value="scenario-03-existing-provider-customer.json">3. Existing Provider Customer</option>
+  <option value="scenario-04-ez-enroll.json">4. EZ-Enroll</option>
+  <option value="scenario-05-professional-installation.json">5. Professional Installation</option>
+  <option value="scenario-06-encrypted-identity.json">6. Encrypted Identity</option>
+  <option value="scenario-07-concert-test.json">7. Concert Test</option>
+</select>
+<div id="sensitiveFields" aria-live="polite"></div>
+<button class="primary" id="start" disabled>Start Automation</button>
+<button id="disconnect" hidden>Disconnect</button>
+<button id="reconnect" hidden>Reconnect</button>
+ </section>
+<section id="monitor" class="panel monitor-panel" data-state="ready" aria-labelledby="monitorHeading">
+<h2 id="monitorHeading">Automation progress</h2>
+<div class="overview">
+<div class="status-block"><span class="meta-label">Automation status</span><div class="status-line"><strong id="result" data-state="ready">Ready</strong><span class="status-dot" aria-hidden="true"></span></div></div>
+<div class="progress-block"><div class="progress-heading"><span class="meta-label">Overall progress</span><strong id="percentage">0%</strong></div><progress id="progress" max="100" value="0"></progress></div>
+</div>
+<div class="overview-meta">
+<div class="meta-item"><span class="meta-label">Milestones</span><strong id="steps" class="meta-value">0 / 10</strong></div>
+<div class="meta-item"><span class="meta-label">Current stage</span><strong id="stage" class="meta-value">&mdash;</strong></div>
+<div class="meta-item"><span class="meta-label">Connection</span><strong id="connection" class="meta-value" data-state="disconnected">disconnected</strong></div>
+ </div>
+<p id="failure" role="alert"></p>
+<section class="timeline-section" aria-labelledby="milestoneHeading">
+  <h2 id="milestoneHeading">Milestone activity</h2>
+  <div id="milestones"></div>
+</section>
+<section id="failureDetails" role="alert" hidden>
+  <h2>Failure details</h2>
+  <p>Failed milestone: <strong id="failedStage"></strong></p>
+  <p>Failed step: <strong id="failedStep"></strong></p>
+  <p>Failure category: <strong id="failureCategory"></strong></p>
+  <p>Failure code: <strong id="failureCode"></strong></p>
+  <p>Last completed milestone: <strong id="lastCompletedStage"></strong></p>
+  <p>Reason: <span id="failureReason"></span></p>
+</section>
+<section id="completionDetails" class="completion-details" hidden aria-live="polite">
+  <p>Order Summary: <strong id="orderSummaryResult"></strong></p>
+  <p>Final order submission: <strong id="submissionResult"></strong></p>
+</section>
+<details class="history">
+<summary>Chronological event history</summary>
+<ol id="events" aria-live="polite"></ol>
+</details>
+</section>
+</main>
 <script>
-  let socket;
-  let displayedJobId = null;
-  const displayedEvents = new Set();
-  const status = document.querySelector('#status');
-  const progress = document.querySelector('#progress');
-  const events = document.querySelector('#events');
-  document.querySelector('#connect').onclick = () => {
-    if (socket) socket.close();
-    const jobId = document.querySelector('#job').value.trim();
-    const ticket = document.querySelector('#ticket').value.trim();
-    if (!jobId || !ticket) { status.textContent = 'job ID and ticket required'; return; }
-    if (jobId !== displayedJobId) {
-      displayedJobId = jobId;
-      displayedEvents.clear();
-      events.replaceChildren();
-      progress.value = 0;
-    }
-    const api = new URL(document.querySelector('#api').value.trim());
-    const scheme = api.protocol === 'https:' ? 'wss:' : 'ws:';
-    const currentSocket = new WebSocket(`${scheme}//${api.host}/ws?jobId=${encodeURIComponent(jobId)}&ticket=${encodeURIComponent(ticket)}`);
-    socket = currentSocket;
-    status.textContent = 'connecting';
-    currentSocket.onopen = () => { if (socket === currentSocket) status.textContent = 'connected'; };
-    currentSocket.onclose = () => { if (socket === currentSocket) status.textContent = 'closed'; };
-    currentSocket.onerror = () => { if (socket === currentSocket) status.textContent = 'connection error'; };
-    currentSocket.onmessage = message => {
-      if (socket !== currentSocket) return;
-      const event = JSON.parse(message.data);
-      const eventKey = `${event.jobId}:${event.sequence}`;
-      if (displayedEvents.has(eventKey)) return;
-      displayedEvents.add(eventKey);
-      if (Number.isFinite(event.progress)) progress.value = event.progress;
-      const row = document.createElement('li');
-      row.textContent = `${event.timestamp} · #${event.sequence} · ${event.event} · ${event.message}${event.progress === undefined ? '' : ` · ${event.progress}%`}`;
-      events.append(row);
-      row.scrollIntoView({ block: 'nearest' });
-    };
+  const SENSITIVE_TTL_MS = 7 * 60 * 1000;
+  const stageLabels = {
+    portal_login: 'Portal login', basic_information: 'Basic information',
+    address_validation: 'Address validation', customer_qualification: 'Customer qualification',
+    recommendations: 'Recommendations', plan_selection: 'Plan selection',
+    checkout: 'Checkout', product_customization: 'Product customization',
+    account_holder_qualification: 'Account holder qualification', installation_payment: 'Installation and payment',
+    order_summary: 'Order Summary'
   };
-  document.querySelector('#disconnect').onclick = () => socket?.close();
+  const scenarioSelect = document.querySelector('#scenario');
+  const sensitiveFields = document.querySelector('#sensitiveFields');
+  const startButton = document.querySelector('#start');
+  const disconnectButton = document.querySelector('#disconnect');
+  const reconnectButton = document.querySelector('#reconnect');
+  const connection = document.querySelector('#connection');
+  const stage = document.querySelector('#stage');
+  const steps = document.querySelector('#steps');
+  const progress = document.querySelector('#progress');
+  const percentage = document.querySelector('#percentage');
+  const result = document.querySelector('#result');
+  const monitor = document.querySelector('#monitor');
+  const failure = document.querySelector('#failure');
+  const eventList = document.querySelector('#events');
+  const milestonesContainer = document.querySelector('#milestones');
+  const failureDetails = document.querySelector('#failureDetails');
+  const completionDetails = document.querySelector('#completionDetails');
+  const milestoneStates = new Map();
+  const milestoneDefinitions = [
+    ['portal_login', 'Portal Login'], ['basic_information', 'Basic Information'],
+    ['address_validation', 'Address Validation'], ['customer_qualification', 'Customer Qualification'],
+    ['recommendations', 'Recommendations'], ['plan_selection', 'Plan Selection'],
+    ['checkout', 'Checkout'], ['product_customization', 'Product Customization'],
+    ['account_holder_qualification', 'Account Holder Qualification'], ['installation_payment', 'Installation and Payment through Order Summary']
+  ];
+  let order = null;
+  let sensitiveEnteredAt = null;
+  let activeJob = null;
+  let active = false;
+  let initiating = false;
+  let terminal = false;
+  let manualDisconnect = false;
+  let socket = null;
+  let reconnectTimer = null;
+  let reconnectAttempt = 0;
+  let generation = 0;
+  let displayedEvents = new Set();
+  const reconnectDelays = [500, 1000, 2000, 4000, 8000];
+
+  for (const [milestoneIndex, [key, label]] of milestoneDefinitions.entries()) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    const activities = document.createElement('ol');
+    const icon = document.createElement('span');
+    const copy = document.createElement('span');
+    const title = document.createElement('span');
+    const chevron = document.createElement('span');
+    const state = document.createElement('span');
+    icon.className = 'milestone-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    copy.className = 'milestone-copy';
+    title.className = 'milestone-title';
+    title.textContent = `${milestoneIndex + 1}. ${label}`;
+    state.className = 'milestone-status';
+    chevron.className = 'chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    state.textContent = 'Pending';
+    summary.append(state);
+    copy.append(title, state);
+    icon.textContent = '○';
+    summary.className = 'milestone-state';
+    summary.dataset.status = 'pending';
+    summary.replaceChildren(icon, copy, chevron);
+    icon.textContent = '';
+    activities.className = 'milestone-activities';
+    details.append(summary, activities);
+    milestonesContainer.append(details);
+    milestoneStates.set(key, { details, state, icon, activities, label, value: 'pending' });
+  }
+
+  function setMilestoneStatus(key, value, expand = false) {
+    const milestone = milestoneStates.get(key);
+    if (!milestone) return;
+    const previousValue = milestone.value;
+    milestone.value = value;
+    milestone.details.querySelector('summary').dataset.status = value;
+    milestone.state.textContent = value === 'in_progress' ? 'In progress' : value[0].toUpperCase() + value.slice(1);
+    milestone.icon.textContent = '';
+    if ((value === 'in_progress' || value === 'failed') && (previousValue !== value || expand)) milestone.details.open = true;
+  }
+
+  function setAutomationStatus(value, state) {
+    result.textContent = value;
+    result.dataset.state = state;
+    monitor.dataset.state = state;
+  }
+
+  function setConnectionStatus(value) {
+    connection.textContent = value;
+    connection.dataset.state = value.startsWith('reconnecting') ? 'reconnecting' : value;
+  }
+
+  function showFailure(event) {
+    const failureStage = event.failedStage || event.stage;
+    const stageLabel = stageLabels[failureStage] || 'Automation';
+    document.querySelector('#failedStage').textContent = stageLabel;
+    document.querySelector('#failedStep').textContent = event.failedStep || 'Unknown step';
+    document.querySelector('#failureCategory').textContent = event.failureCategory || 'automation';
+    document.querySelector('#failureCode').textContent = event.failureCode || 'AUTOMATION_FAILED';
+    document.querySelector('#lastCompletedStage').textContent = stageLabels[event.lastCompletedStage] || 'None';
+    document.querySelector('#failureReason').textContent = event.message || `Automation failed during ${stageLabel}.`;
+    failureDetails.hidden = false;
+  }
+
+  function addField(labelText, name, type = 'password', options = {}) {
+    const label = document.createElement('label');
+    label.htmlFor = name;
+    label.textContent = labelText;
+    const input = options.select ? document.createElement('select') : document.createElement('input');
+    input.id = name;
+    input.dataset.sensitive = 'true';
+    input.autocomplete = 'off';
+    if (options.select) {
+      for (const item of options.select) {
+        const option = document.createElement('option');
+        option.value = item;
+        option.textContent = item;
+        input.append(option);
+      }
+    } else {
+      input.type = type;
+      input.inputMode = options.inputMode || 'text';
+      input.placeholder = options.placeholder || '';
+    }
+    input.addEventListener('input', noteSensitiveEntry);
+    input.addEventListener('change', noteSensitiveEntry);
+    sensitiveFields.append(label, input);
+  }
+
+  function noteSensitiveEntry() {
+    const inputs = [...sensitiveFields.querySelectorAll('[data-sensitive]')];
+    sensitiveEnteredAt = inputs.length && inputs.every(input => input.value.trim()) ? Date.now() : null;
+    updateStartButton();
+  }
+
+  function sensitiveValuesComplete() {
+    const inputs = [...sensitiveFields.querySelectorAll('[data-sensitive]')];
+    return inputs.length > 0 && inputs.every(input => input.value.trim());
+  }
+
+  function updateStartButton() {
+    startButton.disabled = initiating || active || !order || !sensitiveValuesComplete();
+    scenarioSelect.disabled = initiating || active;
+  }
+
+  function clearSensitiveFields() {
+    for (const input of sensitiveFields.querySelectorAll('[data-sensitive]')) input.value = '';
+    sensitiveEnteredAt = null;
+    updateStartButton();
+  }
+
+  function resetDisplay() {
+    displayedEvents = new Set();
+    eventList.replaceChildren();
+    stage.textContent = '—';
+    steps.textContent = '0 / 10';
+    progress.value = 0;
+    percentage.textContent = '0%';
+    failure.textContent = '';
+    failureDetails.hidden = true;
+    for (const [key, milestone] of milestoneStates) {
+      milestone.activities.replaceChildren();
+      milestone.details.open = false;
+      setMilestoneStatus(key, 'pending');
+    }
+    setAutomationStatus('Ready', 'ready');
+    completionDetails.hidden = true;
+  }
+
+  async function loadScenario() {
+    order = null;
+    sensitiveFields.replaceChildren();
+    clearSensitiveFields();
+    resetDisplay();
+    setAutomationStatus('Loading scenario', 'pending');
+    updateStartButton();
+    try {
+      const response = await fetch(`/demo/scenarios/${encodeURIComponent(scenarioSelect.value)}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Scenario could not be loaded.');
+      order = await response.json();
+      if (order.accountHolder?.ezEnroll === false) {
+        addField('Social Security Number', 'ssn', 'password', { inputMode: 'numeric', placeholder: '9 digits' });
+        addField('Date of Birth (MM/DD/YYYY)', 'dob', 'password', { inputMode: 'numeric', placeholder: 'MM/DD/YYYY' });
+      } else {
+        addField('Card Type', 'cardType', 'text', { select: ['Visa', 'MasterCard', 'American Express', 'Discover'] });
+        addField('Card Holder Name', 'cardHolderName');
+        addField('Card Number', 'cardNumber', 'password', { inputMode: 'numeric' });
+        addField('Expiration Month (MM)', 'expirationMonth', 'password', { inputMode: 'numeric', placeholder: 'MM' });
+        addField('Expiration Year (YYYY)', 'expirationYear', 'password', { inputMode: 'numeric', placeholder: 'YYYY' });
+        addField('CVV', 'cvv', 'password', { inputMode: 'numeric' });
+      }
+      setAutomationStatus('Ready', 'ready');
+    } catch {
+      setAutomationStatus('Scenario unavailable', 'failed');
+    }
+    updateStartButton();
+  }
+
+  function readSensitivePayload() {
+    const issuedAt = sensitiveEnteredAt || Date.now();
+    if (Date.now() >= issuedAt + SENSITIVE_TTL_MS) throw new Error('Sensitive input expired. Re-enter the required information.');
+    if (order.accountHolder.ezEnroll === false) {
+      const ssn = document.querySelector('#ssn').value.trim();
+      const dob = document.querySelector('#dob').value.trim();
+      if (!/^\d{9}$/.test(ssn)) throw new Error('SSN must contain exactly 9 digits.');
+      const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(dob);
+      if (!match) throw new Error('DOB must use MM/DD/YYYY format.');
+      const [, month, day, year] = match;
+      const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+      if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) {
+        throw new Error('DOB is not a valid calendar date.');
+      }
+      return { version: 1, issuedAt, expiresAt: issuedAt + SENSITIVE_TTL_MS, scenario: 'credit-check-identity', identity: { ssn, dob } };
+    }
+    const cardType = document.querySelector('#cardType').value;
+    const cardHolderName = document.querySelector('#cardHolderName').value.trim();
+    const cardNumber = document.querySelector('#cardNumber').value.replace(/[ -]/g, '');
+    const expirationMonth = document.querySelector('#expirationMonth').value.trim();
+    const expirationYear = document.querySelector('#expirationYear').value.trim();
+    const cvv = document.querySelector('#cvv').value.trim();
+    const month = Number(expirationMonth);
+    const year = Number(expirationYear);
+    const now = new Date();
+    if (!['Visa', 'MasterCard', 'American Express', 'Discover'].includes(cardType) || !cardHolderName || !/^\d{13,19}$/.test(cardNumber)) {
+      throw new Error('Enter complete synthetic test-card details.');
+    }
+    if (!/^\d{2}$/.test(expirationMonth) || month < 1 || month > 12 || !/^20\d{2}$/.test(expirationYear)) {
+      throw new Error('Expiry must use a valid MM and YYYY.');
+    }
+    if (year < now.getFullYear() || (year === now.getFullYear() && month < now.getMonth() + 1)) {
+      throw new Error('Test card expiry must be in the future.');
+    }
+    if (!/^\d{3,4}$/.test(cvv)) throw new Error('CVV must contain 3 or 4 digits.');
+    return {
+      version: 1, issuedAt, expiresAt: issuedAt + SENSITIVE_TTL_MS, scenario: 'ez-enroll-card',
+      payment: { cardType, cardHolderName, cardNumber, expirationMonth, expirationYear, cvv }
+    };
+  }
+
+  function base64url(bytes) {
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  }
+
+  function pemBytes(pem) {
+    const body = pem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s/g, '');
+    return Uint8Array.from(atob(body), character => character.charCodeAt(0));
+  }
+
+  async function encryptJwe(payload, keyInfo) {
+    const header = { alg: 'RSA-OAEP-256', enc: 'A256GCM', kid: keyInfo.kid, typ: 'JWE' };
+    const protectedSegment = base64url(new TextEncoder().encode(JSON.stringify(header)));
+    const publicKey = await crypto.subtle.importKey('spki', pemBytes(keyInfo.publicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    const cek = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encryptedKey = new Uint8Array(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, cek));
+    const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
+    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+    const combined = new Uint8Array(await crypto.subtle.encrypt({
+      name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(protectedSegment), tagLength: 128
+    }, aesKey, plaintext));
+    const ciphertext = combined.slice(0, -16);
+    const tag = combined.slice(-16);
+    cek.fill(0); plaintext.fill(0); combined.fill(0);
+    return [protectedSegment, base64url(encryptedKey), base64url(iv), base64url(ciphertext), base64url(tag)].join('.');
+  }
+
+  function showEvent(event) {
+    const eventKey = `${event.jobId}:${event.sequence}`;
+    if (displayedEvents.has(eventKey)) return;
+    displayedEvents.add(eventKey);
+    if (Number.isFinite(event.progress)) {
+      progress.value = event.progress;
+      percentage.textContent = `${event.progress}%`;
+    }
+    if (Number.isFinite(event.step) && Number.isFinite(event.totalSteps)) steps.textContent = `${event.step} / ${event.totalSteps}`;
+    if (Number.isFinite(event.completedSteps) && Number.isFinite(event.totalSteps)) steps.textContent = `${event.completedSteps} / ${event.totalSteps}`;
+    if (event.stage) stage.textContent = stageLabels[event.stage] || 'Automation';
+    if (event.event === 'job.queued') setAutomationStatus('Queued', 'pending');
+    if (event.event === 'job.progress') {
+      setAutomationStatus('Running', 'running');
+      milestoneDefinitions.forEach(([key], index) => setMilestoneStatus(key, index < event.step ? 'completed' : 'pending'));
+    }
+    if (event.event === 'job.activity') {
+      setAutomationStatus('Running', 'running');
+      const milestone = milestoneStates.get(event.stage);
+      if (milestone) {
+        const activity = document.createElement('li');
+        const activityIcon = document.createElement('span');
+        const activityMessage = document.createElement('span');
+        const activityStatus = ['started', 'completed', 'failed'].includes(event.activityStatus) ? event.activityStatus : 'info';
+        activity.className = `activity-${activityStatus}`;
+        activityIcon.className = 'activity-icon';
+        activityIcon.setAttribute('aria-hidden', 'true');
+        activityMessage.textContent = `${activityStatus}: ${event.message || ''}`;
+        activity.append(activityIcon, activityMessage);
+        milestone.activities.append(activity);
+        if (event.activityStatus === 'failed') setMilestoneStatus(event.stage, 'failed');
+        else if (milestone.value !== 'completed') setMilestoneStatus(event.stage, 'in_progress');
+      }
+    }
+    if (event.event === 'job.completed') {
+      milestoneDefinitions.forEach(([key]) => setMilestoneStatus(key, 'completed'));
+      stage.textContent = stageLabels.order_summary;
+      document.querySelector('#orderSummaryResult').textContent = event.stage === 'order_summary' ? 'Reached and verified' : 'Not reported';
+      document.querySelector('#submissionResult').textContent = typeof event.finalOrderSubmitted === 'boolean'
+        ? event.finalOrderSubmitted ? 'Submitted' : 'Not submitted'
+        : 'Not reported';
+      completionDetails.hidden = false;
+      setAutomationStatus('Completed', 'completed');
+      finishJob(event.finalOrderSubmitted === true ? 'Completed; final order submitted' : 'Completed; final order not submitted');
+    }
+    if (event.event === 'job.failed') {
+      milestoneDefinitions.forEach(([key], index) => setMilestoneStatus(key, index < event.step ? 'completed' : 'pending'));
+      setMilestoneStatus(event.failedStage || event.stage, 'failed', true);
+      showFailure(event);
+      setAutomationStatus('Failed', 'failed');
+      finishJob('Failed');
+    }
+    if (event.event === 'job.cancelled') finishJob('Cancelled', event.message);
+    const row = document.createElement('li');
+    row.textContent = `#${event.sequence} | ${event.event} | ${event.message || ''}${event.progress === undefined ? '' : ` | ${event.progress}%`}`;
+    eventList.append(row);
+    row.scrollIntoView({ block: 'nearest' });
+  }
+
+  function finishJob(status, safeMessage) {
+    terminal = true;
+    active = false;
+    manualDisconnect = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    reconnectButton.hidden = true;
+    disconnectButton.hidden = true;
+    if (status.startsWith('Completed')) setAutomationStatus(status, 'completed');
+    else if (status === 'Failed') setAutomationStatus(status, 'failed');
+    else setAutomationStatus(status, 'pending');
+    failure.textContent = safeMessage || '';
+    if (activeJob) activeJob.ticket = '';
+    updateStartButton();
+  }
+
+  function scheduleReconnect() {
+    if (!active || terminal || manualDisconnect || reconnectTimer) return;
+    if (reconnectAttempt >= reconnectDelays.length) {
+      setConnectionStatus('reconnect required');
+      reconnectButton.hidden = false;
+      return;
+    }
+    const delay = reconnectDelays[reconnectAttempt++];
+    setConnectionStatus(`reconnecting (${reconnectAttempt}/${reconnectDelays.length})`);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectSocket(true);
+    }, delay);
+  }
+
+  function connectSocket(automatic = false) {
+    if (!activeJob || terminal) return;
+    if (!automatic) {
+      manualDisconnect = false;
+      reconnectAttempt = 0;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const thisGeneration = generation;
+    let currentSocket;
+    try {
+      currentSocket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?jobId=${encodeURIComponent(activeJob.jobId)}&ticket=${encodeURIComponent(activeJob.ticket)}`);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+    socket = currentSocket;
+    setConnectionStatus('connecting');
+    reconnectButton.hidden = true;
+    disconnectButton.hidden = false;
+    currentSocket.onopen = () => {
+      if (generation !== thisGeneration || socket !== currentSocket) return;
+      setConnectionStatus('connected');
+    };
+    currentSocket.onmessage = message => {
+      if (generation !== thisGeneration || socket !== currentSocket) return;
+      let event;
+      try { event = JSON.parse(message.data); } catch { return; }
+      if (event.jobId !== activeJob?.jobId) return;
+      showEvent(event);
+    };
+    currentSocket.onerror = () => {
+      if (generation === thisGeneration && socket === currentSocket) setConnectionStatus('connection error');
+    };
+    currentSocket.onclose = () => {
+      if (generation !== thisGeneration || socket !== currentSocket) return;
+      socket = null;
+      disconnectButton.hidden = true;
+      if (terminal) { setConnectionStatus('closed'); return; }
+      if (manualDisconnect) { setConnectionStatus('disconnected'); reconnectButton.hidden = false; return; }
+      scheduleReconnect();
+    };
+  }
+
+  async function startAutomation() {
+    if (initiating || active || !order || !sensitiveValuesComplete()) return;
+    initiating = true;
+    generation += 1;
+    terminal = false;
+    manualDisconnect = false;
+    activeJob = null;
+    if (socket) socket.close();
+    socket = null;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    resetDisplay();
+    failure.textContent = '';
+    setAutomationStatus('Encrypting sensitive information', 'running');
+    updateStartButton();
+    let payload;
+    let sensitiveJwe = '';
+    try {
+      payload = readSensitivePayload();
+      const keyResponse = await fetch('/api/crypto/public-key', { cache: 'no-store' });
+      if (!keyResponse.ok) throw new Error('Encryption public key is unavailable.');
+      const keyInfo = await keyResponse.json();
+      sensitiveJwe = await encryptJwe(payload, keyInfo);
+      clearSensitiveFields();
+      if (payload.identity) { payload.identity.ssn = ''; payload.identity.dob = ''; }
+      if (payload.payment) for (const key of Object.keys(payload.payment)) payload.payment[key] = '';
+      const response = await fetch('/demo-api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order, sensitiveJwe })
+      });
+      const body = await response.json();
+      sensitiveJwe = '';
+      if (response.status !== 202 || !body.jobId || !body.subscriptionTicket) {
+        throw new Error(body.message || 'Automation initiation failed.');
+      }
+      activeJob = { jobId: body.jobId, ticket: body.subscriptionTicket };
+      active = true;
+      setAutomationStatus(body.status === 'queued' ? 'Queued' : 'Starting', 'pending');
+      setConnectionStatus('connecting');
+      connectSocket();
+    } catch (error) {
+      sensitiveJwe = '';
+      clearSensitiveFields();
+      setAutomationStatus('Not started', 'failed');
+      failure.textContent = error instanceof Error ? error.message : 'Automation initiation failed.';
+    } finally {
+      if (payload?.identity) { payload.identity.ssn = ''; payload.identity.dob = ''; }
+      if (payload?.payment) for (const key of Object.keys(payload.payment)) payload.payment[key] = '';
+      initiating = false;
+      updateStartButton();
+    }
+  }
+
+  scenarioSelect.addEventListener('change', loadScenario);
+  startButton.addEventListener('click', startAutomation);
+  disconnectButton.addEventListener('click', () => {
+    manualDisconnect = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    if (socket) socket.close();
+    else { setConnectionStatus('disconnected'); reconnectButton.hidden = false; }
+    disconnectButton.hidden = true;
+  });
+  reconnectButton.addEventListener('click', () => connectSocket(false));
+  loadScenario();
 </script>
 </html>

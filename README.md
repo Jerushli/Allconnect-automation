@@ -178,13 +178,66 @@ The local browser demo uses the scoped ticket without the API token because brow
 
 Each subscriber receives the in-memory event history in sequence order, followed by new events. Reconnecting with the same job ID and ticket replays the full history; clients can deduplicate by `(jobId, sequence)`. A terminal `job.completed`, `job.failed`, or queued `job.cancelled` event is sent before the subscription closes. Automation uses the existing single-worker queue and continues when no client is connected.
 
-Progress reports 10 milestones based on the existing orchestration: Portal Login, Basic Information, Address Validation, Customer Qualification, Recommendations, Plan Selection, Checkout, Product Customization, Account Holder Qualification, and Installation/Payment through the existing Order Summary stopping point. Percentages represent completed milestones. Safe allowlisted messages are used; payloads, portal text, JWE values, and identity/payment details are excluded. Completion reports the actual `finalOrderSubmitted` result; the normal Order Summary safe stop reports `false`.
+Progress reports 10 milestones based on the existing orchestration: Portal Login, Basic Information, Address Validation, Customer Qualification, Recommendations, Plan Selection, Checkout, Product Customization, Account Holder Qualification, and Installation/Payment through the existing Order Summary stopping point. Percentages represent completed milestones. Additive `job.activity` events report verified internal actions; they carry the current completed milestone count and percentage but never advance them. Activities include a stable `activityId`, parent `stage`, `activityStatus` (`started`, `completed`, or `failed`), and a predefined sanitized message. For example:
 
-Start the local API with `npm run api` (set `API_PORT`, `API_TOKEN`, and the existing portal/JWE configuration as required). To monitor a job in the local demonstration page, open `websocket-demo.html`, enter the API base URL, job ID and ticket returned by `POST /api/jobs`, then connect. The page keeps the ticket only in its current page session and supports disconnect/reconnect and replay.
+```json
+{
+  "event": "job.activity",
+  "jobId": "<uuid>",
+  "sequence": 14,
+  "stage": "plan_selection",
+  "activityId": "requested_plan_verified",
+  "activityStatus": "completed",
+  "completedSteps": 5,
+  "totalSteps": 10,
+  "progress": 50,
+  "message": "Requested plan verified: ProviderXX, 300 Mbps, term 5.0, $40.00/month, $0.00 installation.",
+  "timestamp": "<ISO timestamp>"
+}
+```
+
+Consumers group `job.activity` by `stage` and deduplicate with `(jobId, sequence)`. Only `job.progress` changes the milestone count/percentage. Failed terminal events retain the last completed progress and add `failedStage`, `failedStep`, `failureCategory`, `lastCompletedStage`, and a sanitized `message`; the existing `failureCode` remains available. For example, a credit-check restriction can report its detected past-due balance message, while an unknown reason falls back to the failed step and category. Payloads, credentials, JWE values, identity/payment details, raw exceptions, and page HTML are excluded. Completion reports the actual `finalOrderSubmitted` result; the normal Order Summary safe stop reports `false`.
+
+Start the local API with `npm run api` (set `API_PORT`, `API_TOKEN`, and the existing portal/JWE configuration as required), then open `http://localhost:<API_PORT>/demo`. The unified page offers all seven scenarios, loads regular order data from the server, collects the scenario-specific sensitive fields at runtime, encrypts them in the browser with the existing JWE format, and starts monitoring automatically. The page never receives the API token and keeps the job ID and ticket only in memory. Start is disabled while initiation or a job is active; after a terminal event, another job can be started. Unexpected disconnects retry with bounded backoff; manual disconnect stops retries until Reconnect is selected.
+
+For an external backend integration, retrieve the public key, encrypt the scenario-specific sensitive payload using the existing compact JWE contract, then submit the unchanged job body. Keep `API_TOKEN` only in the trusted integration backend:
+
+```js
+const WebSocket = require('ws');
+const { encryptJwe } = require('./src/encryption');
+const key = await fetch(`${baseUrl}/api/crypto/public-key`).then(r => r.json());
+const sensitiveJwe = encryptJwe(sensitivePayload, key.publicKey, key.kid);
+const response = await fetch(`${baseUrl}/api/jobs`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ order, sensitiveJwe })
+});
+if (response.status !== 202) throw new Error('Job was not accepted');
+const { jobId, subscriptionTicket } = await response.json();
+const socket = new WebSocket(`${wsBase}/ws?jobId=${encodeURIComponent(jobId)}&ticket=${encodeURIComponent(subscriptionTicket)}`, {
+  headers: { Authorization: `Bearer ${apiToken}` }
+});
+socket.on('message', raw => {
+  const event = JSON.parse(raw);
+  // Deduplicate replay/live events by `${event.jobId}:${event.sequence}`.
+  if (event.event === 'job.activity') {
+    // Group event.message under event.stage; do not advance overall progress.
+  }
+  if (event.event === 'job.progress') console.log(event.progress, event.stage);
+  if (event.event === 'job.failed') {
+    console.error(event.failedStage, event.failedStep, event.failureCategory, event.message);
+  }
+  if (['job.completed', 'job.failed', 'job.cancelled'].includes(event.event)) socket.close();
+});
+// On an unexpected close during an active job, reconnect with the same jobId
+// and ticket; replay is expected, so retain the sequence deduplication set.
+```
+
+Use `encryptJwe` from `src/encryption.js` in a trusted Node.js integration, or an equivalent browser-compatible implementation when encryption happens in an external browser. Do not send plaintext sensitive fields to this API, expose the API token to browser code, or log the ticket. The demo's `/demo-api/jobs` adapter is loopback-only and same-origin protected; it forwards only `{ order, sensitiveJwe }` with the server-side token and does not decrypt the payload.
 
 The WebSocket event history and subscription tickets are held in memory until process restart. This intentionally retains all job events for the server lifetime; memory use grows with the number of jobs and their events. The history is not written to disk. Keep the API behind a trusted local/private network until deployed with TLS and appropriate network controls; use `wss://` when TLS terminates at the application or its reverse proxy.
 
-Run focused transport tests with `npx playwright test tests/websocket-progress.test.js`; run the complete regression suite with `npx playwright test`.
+Run focused activity, transport, JWE/API, and unified-client tests with `npx playwright test tests/activity.test.js tests/jwe-api.test.js tests/websocket-progress.test.js tests/demo-adapter.test.js tests/websocket-demo.test.js`; run the complete regression suite with `npx playwright test`.
 
 ## Data handling
 

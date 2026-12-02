@@ -1,5 +1,6 @@
 
 const { captureRedactedScreenshot } = require('./diagnostics');
+const { notifyActivity } = require('./activity');
 
 const FIELD_DELAY_MS = process.env.CONCERT_MATRIX_RUN === 'true' ? 0 : 2000;
 
@@ -167,7 +168,7 @@ async function fillMovingDate(page, moveInDate) {
 }
 
 
-async function fillBasicInformation(page, customer) {
+async function fillBasicInformation(page, customer, options = {}) {
   console.log('\n--- FILLING BASIC INFORMATION ---');
 
   // 1. Select customer prefix
@@ -176,6 +177,10 @@ async function fillBasicInformation(page, customer) {
   // 2. Fill customer name
   await fillField(page.locator('#firstName'), customer.firstName, 'First Name');
   await fillField(page.locator('#lastName'), customer.lastName, 'Last Name');
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'customer_name_filled',
+    activityStatus: 'completed', message: 'Customer name filled.'
+  });
 
   console.log('Customer name filled.');
 
@@ -208,6 +213,10 @@ async function fillBasicInformation(page, customer) {
         : 'The portal marked the ZIP Code as invalid or unsupported.';
     throw createFieldError('ZIP Code', reason);
   }
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'zip_code_filled',
+    activityStatus: 'completed', message: 'ZIP code filled and accepted.'
+  });
 
   console.log('ZIP Code entered. Waiting for address fields...');
 
@@ -238,6 +247,10 @@ async function fillBasicInformation(page, customer) {
   await fillField(addressField, customer.address, 'Service Address');
   await fillField(page.locator('#unitNumber'), customer.unitNumber, 'Unit Number');
   await fillField(page.locator('#city'), customer.city, 'City');
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'service_address_filled',
+    activityStatus: 'completed', message: 'Service address and unit information filled.'
+  });
 
   console.log('Address details filled.');
 
@@ -261,6 +274,10 @@ async function fillBasicInformation(page, customer) {
   await selectField(unitTypeField, customer.unitType, 'Unit Type');
 
   await selectField(page.locator('#rentOwnList'), customer.rentOwn, 'Rent or Own');
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'residence_preferences_selected',
+    activityStatus: 'completed', message: 'Residence and ownership preferences selected.'
+  });
 
   // 7. Select customer moving option
   const customerMoveField = page.locator('#customerMove');
@@ -271,6 +288,10 @@ async function fillBasicInformation(page, customer) {
   });
 
   await selectField(customerMoveField, customer.customerMove, 'Customer Moving Option');
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'moving_preference_selected',
+    activityStatus: 'completed', message: 'Moving preference selected.'
+  });
 
   console.log('Customer moving option selected:', customer.customerMove);
 
@@ -360,6 +381,10 @@ async function fillBasicInformation(page, customer) {
   }
 
   console.log('All dropdown selections verified.');
+  notifyActivity(options.onActivity, {
+    stage: 'basic_information', activityId: 'customer_information_verified',
+    activityStatus: 'completed', message: 'Required customer information verified.'
+  });
 
   if (process.env.AUTOMATION_DIAGNOSTICS === 'true') {
     console.log('Filled-form screenshot omitted to prevent sensitive capture.');

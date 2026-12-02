@@ -14,7 +14,8 @@ const {
 } = require('./main');
 
 const { mapOrderToAutomationInput } = require('./orderMapper');
-const { classifyError } = require('./recovery');
+const { classifyError, isSafeWorkflowStep } = require('./recovery');
+const { sanitizePortalMessages } = require('./diagnostics');
 const { decryptJwe } = require('./encryption');
 const { ensureServerKeyPair } = require('./keyManagement');
 const { validateSensitivePayload, zeroSensitivePayload } = require('./sensitiveInput');
@@ -69,6 +70,12 @@ function saveApiFailureReport({ runId, stage, type, code }) {
 }
 
 const PORT = Number(process.env.API_PORT || 3000);
+const SAFE_FAILURE_CATEGORIES = new Set([
+  'automation', 'form_validation', 'timeout', 'authentication', 'input_validation',
+  'credit_check', 'installation_selection', 'navigation_or_load', 'api',
+  'strict_locator', 'element_state', 'element_not_found', 'iframe_loading',
+  'browser_disconnected', 'simulator', 'unexpected_transition'
+]);
 
 function createApp(options = {}) {
   const runAutomation =
@@ -91,7 +98,10 @@ function createApp(options = {}) {
   async function executeQueuedAutomation(automationInput, jobId, cleanup, monitorProgress = false) {
     automationInput.execution = { ...(automationInput.execution || {}), runId: jobId };
     try {
-      const report = await runAutomation(automationInput, monitorProgress ? { onProgress: step => jobEvents.progress(jobId, step) } : undefined);
+      const report = await runAutomation(automationInput, monitorProgress ? {
+        onProgress: step => jobEvents.progress(jobId, step),
+        onActivity: activity => jobEvents.activity(jobId, activity)
+      } : undefined);
       if (!monitorProgress) return report;
       const events = jobEvents.replay(jobId);
       jobEvents.emit(jobId, {
@@ -107,6 +117,9 @@ function createApp(options = {}) {
       return report;
     } catch (error) {
       const failure = classifyError(error);
+      const failureType = SAFE_FAILURE_CATEGORIES.has(error?.failureType)
+        ? error.failureType
+        : failure.type;
       if (error?.code === 'SENSITIVE_INPUT_EXPIRED') {
         try {
           saveApiFailureReport({
@@ -120,7 +133,7 @@ function createApp(options = {}) {
         }
       }
       if (error && (typeof error === 'object' || typeof error === 'function')) {
-        error.failureType = failure.type;
+        error.failureType = failureType;
         error.failureCode = error.code === 'AUTOMATION_TIMEOUT'
           ? 'AUTOMATION_TIMEOUT'
           : error.code === 'SENSITIVE_INPUT_EXPIRED'
@@ -130,6 +143,9 @@ function createApp(options = {}) {
       if (!monitorProgress) throw error;
       const recordedProgress = jobEvents.replay(jobId).filter(event => event.event === 'job.progress');
       const classified = classifyError(error);
+      const failureCategory = SAFE_FAILURE_CATEGORIES.has(error?.failureType)
+        ? error.failureType
+        : classified.type;
       const safeFailedStages = new Map([
         ['Portal Login', 'portal_login'], ['Basic Information', 'basic_information'],
         ['Address Validation', 'address_validation'], ['Customer Qualification', 'customer_qualification'],
@@ -150,13 +166,37 @@ function createApp(options = {}) {
         authentication: 'AUTHENTICATION_FAILED', timeout: 'AUTOMATION_TIMEOUT',
         form_validation: 'FIELD_VALIDATION_FAILED'
       };
-      const safeCode = knownCodes.has(error?.code) ? error.code : (typeCodes[error?.failureType || classified.type] || 'AUTOMATION_FAILED');
+      const safeCode = knownCodes.has(error?.code) ? error.code : (typeCodes[failureCategory] || 'AUTOMATION_FAILED');
+      const failedStep = isSafeWorkflowStep(error?.failureStep)
+        ? error.failureStep
+        : isSafeWorkflowStep(classified.step) ? classified.step : null;
+      const failedStage = safeFailedStages.get(failedStep) || 'automation';
+      const lastCompletedEvent = [...recordedProgress].reverse().find(event => event.stage);
+      const sensitiveValues = [
+        ...Object.values(automationInput.customer || {}),
+        automationInput.accountHolder?.contact?.phone,
+        automationInput.accountHolder?.contact?.email,
+        ...Object.values(automationInput.sensitiveData?.identity || {}),
+        ...Object.values(automationInput.sensitiveData?.payment || {}),
+        process.env.PORTAL_USERNAME,
+        process.env.PORTAL_PASSWORD,
+        API_TOKEN
+      ].filter(value => typeof value === 'string' && value.length >= 2);
+      const portalMessages = sanitizePortalMessages(error?.portalMessages || [], sensitiveValues);
+      const failureMessage = portalMessages[0] || (typeof error?.failureMessage === 'string'
+        ? sanitizePortalMessages([error.failureMessage], sensitiveValues)[0]
+        : null);
+      const stageLabel = failedStep || failedStage.replaceAll('_', ' ');
       jobEvents.emit(jobId, {
         event: 'job.failed', status: 'failed', step: recordedProgress.length,
         totalSteps: 10, progress: recordedProgress.length * 10,
-        stage: safeFailedStages.get(error?.failureStep) || safeFailedStages.get(classified.step) || 'automation',
+        stage: failedStage,
+        failedStage,
+        failedStep: failedStep || stageLabel,
+        failureCategory,
         failureCode: safeCode,
-        message: 'Automation failed. Check the local execution report.'
+        ...(lastCompletedEvent ? { lastCompletedStage: lastCompletedEvent.stage } : {}),
+        message: failureMessage || `Automation failed during ${stageLabel} (${failureCategory}).`
       });
       throw error;
     } finally {
@@ -167,6 +207,54 @@ function createApp(options = {}) {
   app.use(express.json({
     limit: '32kb'
   }));
+
+  app.get('/demo', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    return res.sendFile(path.resolve(__dirname, '..', 'websocket-demo.html'));
+  });
+
+  app.get('/demo/scenarios/:filename', (req, res) => {
+    const filename = req.params.filename;
+    if (!/^scenario-0[1-7]-[a-z-]+\.json$/.test(filename)) {
+      return res.status(404).json({ status: 'not_found', message: 'Scenario was not found.' });
+    }
+    const scenarioPath = path.resolve(__dirname, '..', 'test-data', 'scenarios', filename);
+    if (!fs.existsSync(scenarioPath)) return res.status(404).json({ status: 'not_found', message: 'Scenario was not found.' });
+    res.set('Cache-Control', 'no-store');
+    return res.sendFile(scenarioPath);
+  });
+
+  app.post('/demo-api/jobs', async (req, res) => {
+    const origin = req.get('origin');
+    let sameLoopbackOrigin = false;
+    try {
+      const parsedOrigin = new URL(origin);
+      const expectedOrigin = new URL(`${req.secure ? 'https' : 'http'}://${req.get('host')}`);
+      sameLoopbackOrigin = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname) &&
+        parsedOrigin.origin === expectedOrigin.origin;
+    } catch { /* Requests without a valid same-origin header are rejected. */ }
+    if (!sameLoopbackOrigin) {
+      return res.status(403).json({ status: 'rejected', message: 'The local demo accepts same-origin requests only.' });
+    }
+    if (!API_TOKEN) {
+      return res.status(503).json({ status: 'error', message: 'API authentication is not configured.' });
+    }
+    if (!req.body || typeof req.body !== 'object' || !req.body.order || typeof req.body.sensitiveJwe !== 'string') {
+      return res.status(400).json({ status: 'invalid_request', message: 'Order and encrypted sensitive payload are required.' });
+    }
+    try {
+      const upstream = await fetch(`http://127.0.0.1:${req.socket.localPort}/api/jobs`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: req.body.order, sensitiveJwe: req.body.sensitiveJwe })
+      });
+      const result = await upstream.json();
+      res.set('Cache-Control', 'no-store');
+      return res.status(upstream.status).json(result);
+    } catch {
+      return res.status(502).json({ status: 'error', message: 'Automation service could not be reached.' });
+    }
+  });
 
   // ----------------------------------------------------------
   // HEALTH CHECK

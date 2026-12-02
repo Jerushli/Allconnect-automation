@@ -1,5 +1,7 @@
 
-async function login(page, credentials) {
+const { notifyActivity } = require('./activity');
+
+async function login(page, credentials, options = {}) {
   if (!credentials?.password) {
     throw new Error('Password missing from .env');
   }
@@ -16,6 +18,10 @@ async function login(page, credentials) {
 
   await passwordField.fill(credentials.password);
   await passwordField.press('Enter');
+  notifyActivity(options.onActivity, {
+    stage: 'portal_login', activityId: 'login_credentials_submitted',
+    activityStatus: 'completed', message: 'Login credentials submitted.'
+  });
 
   console.log('Password entered.');
 
@@ -31,6 +37,10 @@ async function login(page, credentials) {
   });
 
   await startSessionButton.click();
+  notifyActivity(options.onActivity, {
+    stage: 'portal_login', activityId: 'portal_session_started',
+    activityStatus: 'completed', message: 'Portal session started.'
+  });
 
   console.log('Session started.');
 
@@ -57,6 +67,10 @@ async function login(page, credentials) {
   await firstNameField.waitFor({
     state: 'visible',
     timeout: 20000
+  });
+  notifyActivity(options.onActivity, {
+    stage: 'portal_login', activityId: 'basic_information_page_loaded',
+    activityStatus: 'completed', message: 'Basic Information page loaded.'
   });
 
   console.log('Basic Information page successfully opened.');
